@@ -2747,7 +2747,7 @@ index 7bc63a5..e335ace 100644
        NIR_PASS(_, stage->nir, radv_nir_opt_cooperative_matrix, gfx_level);
  
 diff --git a/src/amd/vulkan/radv_pipeline_graphics.c b/src/amd/vulkan/radv_pipeline_graphics.c
-index ecb61e0..98165c7 100644
+index ecb61e0..54f0827 100644
 --- a/src/amd/vulkan/radv_pipeline_graphics.c
 +++ b/src/amd/vulkan/radv_pipeline_graphics.c
 @@ -1540,6 +1540,7 @@ radv_generate_ps_epilog_key(const struct radv_compiler_info *compiler_info, cons
@@ -2995,14 +2995,14 @@ index ecb61e0..98165c7 100644
        stages[i].feedback.duration += os_time_get_nano() - stage_start;
     }
  
-+   /* Save pre-link snapshot of the last pre-raster stage so heavy GFX11+
-+    * fragment shaders can cleanly retry native Wave32 compilation from SPIR-V
-+    * (preserving exact varying linkage and 32-bit subgroup lowering).
++   /* Save pre-link snapshot of the last pre-raster stage so heavy GFX10.3+
++    * (RDNA 2/3/4) fragment shaders can cleanly retry native Wave32 compilation
++    * from SPIR-V (preserving exact varying linkage and 32-bit subgroup lowering).
 +    */
 +   struct radv_fs_w32_retry_ctx fs_w32 = {
 +      .prev_stage = MESA_SHADER_NONE,
 +   };
-+   if (compiler_info->ac->gfx_level >= GFX11 && !is_internal &&
++   if (compiler_info->ac->gfx_level >= GFX10_3 && !is_internal &&
 +       stages[MESA_SHADER_FRAGMENT].nir &&
 +       stages[MESA_SHADER_FRAGMENT].spirv.data && stages[MESA_SHADER_FRAGMENT].spirv.size > 0 &&
 +       stages[MESA_SHADER_FRAGMENT].nir->info.max_subgroup_size == 64 &&
