@@ -2,23 +2,21 @@
 
 <img src="docs/brand/readme-banner.svg" alt="VIctory xmem in white on black, beside the launcher's white and orange X: VIctory on Linux for AMD cards, set up and played from Xmemlauncher.">
 
-[Install](#install) · [Xmemlauncher](#xmemlauncher) · [Benchmarks](benchmarks/README.md) · [Settings](#all-settings) · [Troubleshooting](#when-something-goes-wrong) ·
-[Report a bug](https://github.com/lobomfz/VIctory-xmem/issues/new) ·
-[Open questions](https://github.com/lobomfz/VIctory-xmem/issues?q=is%3Aissue+is%3Aopen+label%3Ainvestigate)
+# JTeA6_On_Linux — Exclusivo para Linux (AMD RDNA 2 / 3 / 4 · Mesa/RADV `xmem` · Wayland)
 
-[![Xmemlauncher build](https://github.com/lobomfz/VIctory-xmem/actions/workflows/xmemlauncher-release.yml/badge.svg?branch=main)](https://github.com/lobomfz/VIctory-xmem/actions/workflows/xmemlauncher-release.yml)
-[![Xmemlauncher Flatpak](https://img.shields.io/badge/Xmemlauncher-Flatpak%20%C2%B7%20GNOME%2051-4A90D9?logo=flatpak&logoColor=white)](https://github.com/lobomfz/VIctory-xmem/releases/tag/xmemlauncher-latest)
+> **LINUX ONLY:** Este repositório é **exclusivo para sistemas Linux** com GPUs **AMD Radeon (RDNA 2, RDNA 3 e RDNA 4)** usando o driver open-source **Mesa / RADV** com memória unificada (`xmem`), **Proton / Wine**, **`vkd3d-proton`** e suporte nativo a **Wayland + VRR + MangoHud** (validado e ajustado em **Regata OS / Linux Kernel 7.0 + Radeon RX 6750 XT 12 GB RDNA 2**; veja [`NOTES-RX6750XT.md`](NOTES-RX6750XT.md) e [`play.sh`](play.sh)). Não funciona no Windows (depende diretamente do kernel Linux `amdgpu` + Mesa RADV patcheado) e **não contém nenhum arquivo ou asset proprietário de jogo**.
+
+[Install](#install) · [Xmemlauncher](#xmemlauncher) · [Notas RX 6750 XT (Linux)](NOTES-RX6750XT.md) · [Benchmarks](benchmarks/README.md) · [Settings](#all-settings) · [Troubleshooting](#when-something-goes-wrong)
+
+[![Linux Only](https://img.shields.io/badge/OS-Linux%20Only-FCC624?logo=linux&logoColor=black)](#what-you-need)
+[![Wayland Native](https://img.shields.io/badge/Display-Wayland%20%7C%20VRR-FFBC00?logo=wayland&logoColor=black)](NOTES-RX6750XT.md)
 [![AMD RDNA 2, 3 and 4](https://img.shields.io/badge/AMD-RDNA%202%20%7C%203%20%7C%204-ED1C24?logo=amd&logoColor=white)](#what-you-need)
 [![RADV from Mesa 26.3.1](https://img.shields.io/badge/RADV-Mesa%2026.3.1-AC162C?logo=vulkan&logoColor=white)](#patches)
 [![Proton](https://img.shields.io/badge/Proton-GE%20%7C%20Experimental-1A9FFF?logo=steam&logoColor=white)](#what-you-need)
 [![Rust 1.98.1](https://img.shields.io/badge/Rust-1.98.1-CE422B?logo=rust&logoColor=white)](rust-toolchain.toml)
-[![Open questions](https://img.shields.io/github/issues/lobomfz/VIctory-xmem/investigate?label=open%20questions&color=8250DF)](https://github.com/lobomfz/VIctory-xmem/issues?q=is%3Aissue+is%3Aopen+label%3Ainvestigate)
-[![Licence](https://img.shields.io/github/license/lobomfz/VIctory-xmem)](LICENSE)
-[![Last commit](https://img.shields.io/github/last-commit/lobomfz/VIctory-xmem)](https://github.com/lobomfz/VIctory-xmem/commits/main)
+[![Licence](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
-VIctory xmem was created by [lobomfz](https://github.com/lobomfz).<br>
-It is now developed and maintained by [Tim van Oudheusden](https://github.com/Tim-van-Oudheusden) and [goldfishdev](https://github.com/goldfishdev).<br>
-Special thanks to [Tommie Hansen](https://github.com/tommiehansen) for his extensive contributions across the project (hardware ray tracing, shader compiler and GPU/RADV fixes, Wine and HLE stability, setup and SDK reliability, and Xmemlauncher features and diagnostics), to [delacor](https://github.com/delacor) for his many fixes and improvements across GPU descriptors, shaders, vkd3d, controller input, and launcher tuning, to [LOCKhart07](https://github.com/LOCKhart07) and [dyshay](https://github.com/dyshay) for the original HWRT research and foundation, and to [all contributors](https://github.com/lobomfz/VIctory-xmem/graphs/contributors) and testers who keep pushing the project forward.
+Baseado no projeto **VIctory xmem** originalmente criado por [lobomfz](https://github.com/lobomfz) e mantido pela comunidade open-source Linux ([Tim van Oudheusden](https://github.com/Tim-van-Oudheusden), [goldfishdev](https://github.com/goldfishdev), [Tommie Hansen](https://github.com/tommiehansen), [delacor](https://github.com/delacor), [LOCKhart07](https://github.com/LOCKhart07) e [dyshay](https://github.com/dyshay)), com otimizações específicas para **Linux + AMD RDNA 2 (RX 6000)** e CPUs 6-core/12-thread.
 
 </div>
 
