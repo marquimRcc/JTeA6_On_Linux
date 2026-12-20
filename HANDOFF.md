@@ -51,6 +51,7 @@
 - [x] **3.3 Stage 2 (`texture.rs`, `host.rs`, `draw.rs`):** `Staging::done_once` lock-free, retorno antecipado em `refresh_front` vazio, `RECHECK_FRAMES` e `AUDIT_FRAMES` `120 → 1200`.
 - [x] **3.4 Stage 10 (`um.rs`, `um/residency.rs`, `texture.rs`, `host.rs`, `dstorage.rs`):** `um::touches_wc()` excluindo réplicas `residency::COPIED` de `VRAM_PTES` + fix de ordenação `COPIED`/`VRAM_PTES`.
 - [x] **3.5 Build & Testes:** `PKG=victory ./build.sh build` OK (zero rewarm), `victory-hle` `41/41` OK, `victory-gpu` `11/11` OK.
+- [x] **3.6 Evidência em Jogo (20/12/2026):** `0 hitch`, `GPU 100%` (`Idle 0.0 ms`), `Prep` caiu de `14.1 ms` para `3.0–3.4 ms` — **47 FPS FG** (`23.2` base) no píer (`docs/screenshots/2026-12-20-pier-rx6750xt-47fps-fg.jpg`) e **50 FPS FG** (`25.6` base) na água com RT (`docs/screenshots/2026-12-20-water-rt-rx6750xt-50fps-fg.jpg`).
 
 ---
 

@@ -85,3 +85,12 @@ Após a telemetria real das sessões `14:42`/`14:50` mostrar que `dstorage` em `
    - Exclui réplicas em RAM cacheada (`residency::COPIED`) de `VRAM_PTES` nos 6 pontos de leitura WC da CPU (com ordenação `COPIED` antes de `mark_vram`/`placed(..., true)` e depois de `placed(..., false)`), eliminando leituras falsas *write-combined*.
 
 **Validação:** `PKG=victory ./build.sh build` OK (zero erros, zero avisos novos), `victory-hle` `41/41` OK, `victory-gpu` `11/11` OK. Sem alteração de `RADV_BUILD_ID` (zero rewarm necessário).
+
+### Resultados em Jogo (20/12/2026 — RX 6750 XT 12 GB + i5-12400F, `1440p` XeSS Quality + HWRT + Direct FG 2×)
+
+| Cena | Print | FPS Base (`frame_ms`) | MangoHud (FG 2×) | 1% / 0.1% Low | `GPU Busy` / `Idle` | `SUBMIT` (`Trn` / `Prep`) | Draws | VRAM / RAM |
+|---|---|---:|---:|---:|---|---:|---:|---|
+| Píer / moto (fim de tarde) | [pier](docs/screenshots/2026-12-20-pier-rx6750xt-47fps-fg.jpg) | **23.2** (`43.1 ms`) | **47 FPS** | `16.7 / 14.3` | `100%` (`43.1 / 0.0 ms`) | `8.1 ms` (`5.1 / 3.0`) | `5.777` | `10.5/11.0G` / `16.2G` |
+| Água / pôr do sol (RT) | [water](docs/screenshots/2026-12-20-water-rt-rx6750xt-50fps-fg.jpg) | **25.6** (`39.1 ms`) | **50 FPS** | `17.2 / 14.8` | `100%` (`39.1 / 0.0 ms`) | `9.9 ms` (`6.5 / 3.4`) | `4.317` | `10.5/11.0G` / `16.1G` |
+
+- **`0 hitch`**, `GPU 100%` (`Idle 0.0 ms`), `Prep` despencou de **`14.1 ms`** (sessões `14:42`/`14:50` com `dstorage prio=0`) para **`3.0–3.4 ms`** com o port do `VIne-xmem` (`feat/forge-rdna4`) + `dstorage -15` (`nice +19`).
