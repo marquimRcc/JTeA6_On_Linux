@@ -72,6 +72,10 @@ pub(crate) struct Staging {
     /// Made by the pass over textures picked by index, for one upload
     /// ([`once`]): read when the list is submitted, and never looked at again.
     once: std::sync::atomic::AtomicBool,
+    /// True once a `once` staging buffer has completed its single refresh
+    /// (`last.hash.is_some()`), allowing `victory-submit` to skip it lock-free
+    /// without waking `victory-wide-fast`.
+    done_once: std::sync::atomic::AtomicBool,
     /// The staging buffer's bytes (counted in `STAGED` while it lives).
     bytes: u64,
     shape: [u32; 4],
@@ -144,7 +148,7 @@ static VERSION_COUNTS: [std::sync::atomic::AtomicU64; 4] =
 /// Frames between two hashes of a guarded texture nothing told a write of:
 /// the audit of the guards. No run has found a change by it (the play logs
 /// and the bench count them: `texture_unguarded_changes`, "audit misses").
-const AUDIT_FRAMES: u64 = 120;
+const AUDIT_FRAMES: u64 = 1200;
 
 // SAFETY: the staging mapping is written only at submission, under
 // `last`'s lock; the title memory is only read.
@@ -2324,6 +2328,15 @@ impl Staging {
         crate::host::PREPARING[3].fetch_add(read as u64, Relaxed);
     }
 
+    /// Lock-free check for whether this `once` staging buffer already finished
+    /// its single refresh (e.g. via `pre_refresh_textures` on `texture pass`),
+    /// so `victory-submit` can skip queuing it onto `victory-wide-fast`.
+    #[inline]
+    pub(crate) fn is_done_once(&self) -> bool {
+        self.once.load(std::sync::atomic::Ordering::Acquire)
+            && self.done_once.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Returns the bytes of title memory read.
     fn refresh_now(&self) -> usize {
         let whole = crate::clock::Instant::now();
@@ -2407,6 +2420,10 @@ impl Staging {
                 self.detile_nonblank(read, watch_blank);
                 self.staged
                     .store(true, std::sync::atomic::Ordering::Release);
+                if alone {
+                    self.done_once
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
                 true
             });
             if !detiled {
@@ -2515,7 +2532,7 @@ impl Staging {
         }
         let window = crate::um::lazy::linear(start, size);
         let scattered = window.is_none() && crate::um::lazy::there(start, size).is_some();
-        if scattered || crate::um::touches_card(start, size) {
+        if scattered || crate::um::touches_wc(start, size) {
             return with_title(self.memory, size, |tiled| {
                 if raced_coming(last) {
                     return 0;
@@ -2524,6 +2541,10 @@ impl Staging {
                 #[cfg(feature = "diagnostics")]
                 crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
                 if last.hash == Some(hash) {
+                    if alone {
+                        self.done_once
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
                     return size;
                 }
                 if blank && crate::watch::queued(start, end) {
@@ -2541,6 +2562,10 @@ impl Staging {
                 self.detile_nonblank(tiled, blank);
                 self.staged
                     .store(true, std::sync::atomic::Ordering::Release);
+                if alone {
+                    self.done_once
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
                 #[cfg(feature = "diagnostics")]
                 crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
                 size
@@ -2564,6 +2589,10 @@ impl Staging {
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
         if last.hash == Some(hash) {
+            if alone {
+                self.done_once
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
             return size;
         }
         if blank && crate::watch::queued(start, end) {
@@ -2585,6 +2614,10 @@ impl Staging {
         };
         self.staged
             .store(true, std::sync::atomic::Ordering::Release);
+        if alone {
+            self.done_once
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         found_blind();
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
@@ -2811,7 +2844,7 @@ pub(crate) fn matches_tail(at: u64, tail: crate::resource::TailKey) -> bool {
     let Some(start) = (at as usize).checked_add(tail.offset as usize) else {
         return false;
     };
-    if crate::um::touches_card(start, len) {
+    if crate::um::touches_wc(start, len) {
         return false;
     }
     if let Some(window) = crate::um::lazy::linear(start, len) {
@@ -2835,7 +2868,7 @@ pub(crate) fn is_all_zero_quick(at: u64, len: u64) -> bool {
         return false;
     }
     let len = len as usize;
-    if crate::um::touches_card(at as usize, len) {
+    if crate::um::touches_wc(at as usize, len) {
         return false;
     }
     let mut head = [0u8; 64];
@@ -3109,7 +3142,7 @@ pub(crate) fn compare_source(resource: This, first: u32) -> (bool, Option<Source
         return (false, None);
     }
     let size = layout.bytes_from(from) as usize;
-    if crate::um::touches_card(memory as usize, size) {
+    if crate::um::touches_wc(memory as usize, size) {
         return (false, None);
     }
     let looked = layout.bytes_from(crate::resource::read_from(layout, first).max(copy.base)) as usize;
@@ -3436,6 +3469,7 @@ fn staging(
         serial: copy.serial,
         holds: copy.holds.clone(),
         once: std::sync::atomic::AtomicBool::new(PICKING.get().is_some()),
+        done_once: std::sync::atomic::AtomicBool::new(false),
         bytes: total,
         shape: desc.shape(),
         memory,

@@ -1912,6 +1912,48 @@ pub fn touches_card(at: usize, len: usize) -> bool {
     a < b && pte_words(a, b).any(|(i, mask)| VRAM_PTES[i].load(Ordering::Acquire) & mask != 0)
 }
 
+/// Like [`touches_card`], but excludes replicated pages (`residency::COPIED`)
+/// whose CPU backing remains cached system RAM rather than write-combined VRAM.
+pub fn touches_wc(at: usize, len: usize) -> bool {
+    let a = at.max(VRAM_LOW.load(Ordering::Relaxed)).max(SPACE.0);
+    let b = at
+        .saturating_add(len)
+        .min(VRAM_HIGH.load(Ordering::Relaxed))
+        .min(SPACE.1);
+    if a >= b {
+        return false;
+    }
+    for (i, mask) in pte_words(a, b) {
+        let mut bits = VRAM_PTES[i].load(Ordering::Acquire) & mask;
+        if bits == 0 {
+            continue;
+        }
+        // Each `VRAM_PTES` word covers 64 * 4 KiB = 256 KiB = four 64 KiB pages
+        // starting at `i * 4` (16 bits per 64 KiB page).
+        let copied = residency::copied_quad(i * 4);
+        if copied != 0 {
+            let mut rep_mask = 0u64;
+            if copied & 1 != 0 {
+                rep_mask |= 0x0000_0000_0000_ffff;
+            }
+            if copied & 2 != 0 {
+                rep_mask |= 0x0000_0000_ffff_0000;
+            }
+            if copied & 4 != 0 {
+                rep_mask |= 0x0000_ffff_0000_0000;
+            }
+            if copied & 8 != 0 {
+                rep_mask |= 0xffff_0000_0000_0000;
+            }
+            bits &= !rep_mask;
+        }
+        if bits != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(feature = "diagnostics")]
 pub(crate) fn card_pages(at: usize, len: usize) -> usize {
     if len == 0 || !inside(at, len) {

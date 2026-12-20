@@ -116,6 +116,17 @@ static COUNTS: [AtomicU64; 17] = [const { AtomicU64::new(0) }; 17];
 /// Title pages that show a pool page with a copy on the card ([`Paged::rep`]).
 static COPIED: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
 
+/// Returns the 4-bit `COPIED` replica mask for the four contiguous 64 KiB
+/// title pages `[base_k64 .. base_k64 + 4)` (matching one 256 KiB `VRAM_PTES`
+/// word). `base_k64` is a multiple of 4, so the 4 bits never cross a `u64` word.
+#[inline]
+pub(super) fn copied_quad(base_k64: usize) -> u8 {
+    let Some(cell) = COPIED.get(base_k64 / 64) else {
+        return 0;
+    };
+    ((cell.load(Ordering::Acquire) >> (base_k64 % 64)) & 0xf) as u8
+}
+
 /// Title pages the card may have written lately ([`card_writes`]): those of
 /// the round now and of the round before ([`WRITTEN_NOW`], changed every
 /// [`WRITTEN_TICKS`]). Such a page gets no copy on the card: the card's write
@@ -206,10 +217,10 @@ fn collapse(paged: &Paged, index: usize, why: usize) -> bool {
             paged.page_bytes(index),
         ]]);
     }
+    placed(paged, index, false);
     for view in paged.views_of(index) {
         bit(&COPIED, view >> 16, false);
     }
-    placed(paged, index, false);
     count(why, 1);
     true
 }
@@ -242,10 +253,10 @@ fn collapse_pages(
         um.collapse_runs(&runs);
     }
     for &index in &taken {
+        placed(paged, index, false);
         for view in paged.views_of(index) {
             bit(&COPIED, view >> 16, false);
         }
-        placed(paged, index, false);
     }
     count(why, taken.len() as u64);
     taken
@@ -297,10 +308,10 @@ pub(crate) fn card_writes(ranges: &[(usize, usize)]) {
             um.collapse_runs(&runs);
         }
         for (paged, index) in &taken {
+            placed(paged, *index, false);
             for view in paged.views_of(*index) {
                 bit(&COPIED, view >> 16, false);
             }
-            placed(paged, *index, false);
         }
         count(DOWN_CARD, taken.len() as u64);
     }
@@ -808,11 +819,14 @@ pub(super) fn shown(id: usize, offset: u64, len: usize, at: usize) {
         if !placed {
             paged.flags[index].fetch_or(CROWDED, Ordering::AcqRel);
         }
+        let is_rep = paged.rep[index].load(Ordering::Acquire) != 0;
+        if is_rep {
+            // Set `COPIED` before `mark_vram` so concurrent `touches_wc()`
+            // never transiently classifies a cached-RAM replica as WC VRAM.
+            bit(&COPIED, page, true);
+        }
         if paged.flags[index].load(Ordering::Acquire) & ON_CARD != 0 {
             mark_vram(page << 16, K64, true);
-        }
-        if paged.rep[index].load(Ordering::Acquire) != 0 {
-            bit(&COPIED, page, true);
         }
     }
 }
@@ -1645,10 +1659,10 @@ fn move_batch(
         let runs = coalesce_collapse_runs(&mut down_raw);
         um.collapse_runs(&runs);
         for (paged, index, what) in down_rep {
+            placed(paged, index, false);
             for view in paged.views_of(index) {
                 bit(&COPIED, view >> 16, false);
             }
-            placed(paged, index, false);
             count(what, 1);
         }
     }
@@ -1851,10 +1865,12 @@ fn copy_up(um: &Um, pages: &[(usize, &Paged, usize, usize)]) -> bool {
                 paged.page_bytes(index),
             ]]);
         } else {
-            placed(paged, index, true);
+            // Set `COPIED` before `placed(..., true)` (`mark_vram`) so
+            // `touches_wc()` never sees a cached-RAM replica as WC VRAM.
             for view in paged.views_of(index) {
                 bit(&COPIED, view >> 16, true);
             }
+            placed(paged, index, true);
             count(what, 1);
             count(COPIES, 1);
         }

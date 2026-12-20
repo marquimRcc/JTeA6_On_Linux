@@ -368,12 +368,18 @@ fn workers() -> Option<&'static ID3D12CommandQueue> {
                     })
                     .ok()?
             };
-            for n in 0..4 {
+            let workers = if std::thread::available_parallelism().map_or(16, |n| n.get()) >= 16 {
+                4
+            } else {
+                2
+            };
+            for n in 0..workers {
                 let worker = Worker::new(&host.device, queue.clone()).ok()?;
                 std::thread::Builder::new()
                     .name(format!("uploads ahead {n}"))
                     .spawn(move || {
                         crate::cores::pin_background_worker("uploads ahead");
+                        crate::cores::set_background_priority(crate::cores::constrained_cpu());
                         worker.work();
                     })
                     .ok()?;

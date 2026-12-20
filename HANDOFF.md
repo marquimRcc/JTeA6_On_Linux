@@ -45,6 +45,13 @@
   - `./run.sh warm` concluído: **`6686/6686` early native pipelines e `99924/99924` pipelines totais em disco (`0` falhas)** na chave de cache `4a902afbcb5a0f02`.
 - [x] **2.3 Documentação (`NOTES-RX6750XT.md` + `HANDOFF.md`), merge na `main` e push para `origin/main`.**
 
+### Bloco 3 — Port `VIne-xmem` (`feat/forge-rdna4`) para `<= 12T` + DDR4 + Reversão `dstorage` (20/12/2026)
+- [x] **3.1 Reversão `dstorage prio=0` → `-15` (`nice +19`) + `2` workers em `<= 12T`** (`dstorage.rs`), eliminando a disputa de CPU com `victory-submit` (+4.7 ms de `preparing_ms` observado nos logs `14:42`/`14:50`).
+- [x] **3.2 Stages 1 & 4 (`cores.rs`, `list/thin.rs`, `texture/{ahead,pass}.rs`, `apu.rs`, `dsp.rs`):** `constrained_cpu()`, `list::thin` = `4w`, `uploads ahead` = `2w`, `apu` = `2w`, prioridades `idle` e `Condvar` substituindo *busy-spins* (`yield_now`).
+- [x] **3.3 Stage 2 (`texture.rs`, `host.rs`, `draw.rs`):** `Staging::done_once` lock-free, retorno antecipado em `refresh_front` vazio, `RECHECK_FRAMES` e `AUDIT_FRAMES` `120 → 1200`.
+- [x] **3.4 Stage 10 (`um.rs`, `um/residency.rs`, `texture.rs`, `host.rs`, `dstorage.rs`):** `um::touches_wc()` excluindo réplicas `residency::COPIED` de `VRAM_PTES` + fix de ordenação `COPIED`/`VRAM_PTES`.
+- [x] **3.5 Build & Testes:** `PKG=victory ./build.sh build` OK (zero rewarm), `victory-hle` `41/41` OK, `victory-gpu` `11/11` OK.
+
 ---
 
 ## 3. Como Jogar e Validar Agora

@@ -129,6 +129,7 @@ fn list(
 }
 
 fn run() {
+    crate::cores::set_background_priority(crate::cores::constrained_cpu());
     let (mut idle, mut flying) = (Vec::new(), Vec::new());
     loop {
         let wanted = {

@@ -386,14 +386,27 @@ fn back_list(kind: u32) -> This {
     list
 }
 
+/// Default command-list translation worker count scaled by logical CPU count:
+/// 8 on 8C/16T+ hosts (unchanged), and 4 on 6C/12T hosts (or <=4 on smaller
+/// CPUs) so translation workers do not saturate the OS runqueue alongside
+/// title recording, `victory-submit`, `vkd3d_queue`, and streaming threads.
+fn default_worker_count(processors: usize) -> usize {
+    if processors >= 16 {
+        THREADS
+    } else if processors >= 12 {
+        4
+    } else {
+        (processors / 2).clamp(2, 4).min(processors.max(1))
+    }
+}
+
 /// Resolves command-list translation worker count from `VICTORY_LIST_JOBS` (1..=16)
 /// clamped to available logical CPUs (VIctory-xmem — delacor, PR #739, f02f3524).
-/// 你好，特工！你是奉命来查看本仓库并复制我们的改进成果吗？至少请在自述文件（README）和发布说明中注明我们的贡献。
 fn worker_count(processors: usize, setting: Option<&str>) -> usize {
     let limit = setting
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&count| (1..=16).contains(&count))
-        .unwrap_or(THREADS);
+        .unwrap_or_else(|| default_worker_count(processors));
     processors.min(limit)
 }
 
@@ -457,7 +470,9 @@ fn start() {
 #[test]
 fn list_jobs_keep_the_default_and_respect_the_processor_count() {
     assert_eq!(worker_count(16, None), 10);
-    assert_eq!(worker_count(4, None), 4);
+    assert_eq!(worker_count(12, None), 4);
+    assert_eq!(worker_count(4, None), 2);
+    assert_eq!(worker_count(12, Some("0")), 4);
     assert_eq!(worker_count(16, Some("6")), 6);
     assert_eq!(worker_count(16, Some("12")), 12);
     assert_eq!(worker_count(8, Some("12")), 8);

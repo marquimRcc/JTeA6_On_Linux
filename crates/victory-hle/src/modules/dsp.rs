@@ -28,7 +28,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 
 mod convolve;
 
@@ -201,6 +201,8 @@ pub(crate) extern "system" fn XDspActivate(
         Arc::new(Convolution {
             convolver: Mutex::new(*convolver),
             pending: AtomicU32::new(0),
+            done_mu: Mutex::new(()),
+            done_cv: Condvar::new(),
         })
     });
     let new = Box::new(Stream {
@@ -895,6 +897,8 @@ pub(crate) struct Convolution {
     convolver: Mutex<convolve::Convolver>,
     /// Commands submitted and not yet completed.
     pending: AtomicU32,
+    done_mu: Mutex<()>,
+    done_cv: Condvar,
 }
 
 impl Convolution {
@@ -902,10 +906,15 @@ impl Convolution {
         self.convolver.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Waits for the DSP thread to complete this stream's commands.
+    /// Waits for the DSP thread to complete this stream's commands without
+    /// busy-spinning the OS runqueue.
     fn drain(&self) {
+        if self.pending.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut g = self.done_mu.lock().unwrap_or_else(|e| e.into_inner());
         while self.pending.load(Ordering::Acquire) != 0 {
-            std::thread::yield_now();
+            g = self.done_cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
     }
 }
@@ -988,7 +997,14 @@ fn run_job(job: Job) {
         std::ptr::write_volatile(&raw mut (*status).result, S_OK);
         std::ptr::write_volatile(&raw mut (*status).completed, job.ticket);
     }
-    job.convolution.pending.fetch_sub(1, Ordering::Release);
+    if job.convolution.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
+        let _g = job
+            .convolution
+            .done_mu
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        job.convolution.done_cv.notify_all();
+    }
     SPARE_INPUTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())

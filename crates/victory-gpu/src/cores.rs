@@ -339,12 +339,22 @@ pub fn pin_background_worker(what: &str) {
     }
 }
 
+/// True on hosts with 12 or fewer logical CPUs (e.g. 6C/12T), where background
+/// streaming, audio decode, and texture passes must yield aggressively (`nice +19`)
+/// to avoid starving `victory-submit`, `vkd3d_queue`, `vkd3d_fence`, and `list::thin`.
+pub fn constrained_cpu() -> bool {
+    static CONSTRAINED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CONSTRAINED.get_or_init(|| {
+        std::thread::available_parallelism().is_ok_and(|n| n.get() <= 12)
+    })
+}
+
 /// Lowers the calling thread's scheduling priority for background work so it
 /// yields to title frame threads and `victory-submit` under CPU contention
 /// (under Wine/Linux, `THREAD_PRIORITY_LOWEST` maps to `nice +6` and
 /// `THREAD_PRIORITY_IDLE` maps to `nice +19`, while positive priorities stay
 /// at `nice 0` without `CAP_SYS_NICE`).
-pub(crate) fn set_background_priority(idle: bool) {
+pub fn set_background_priority(idle: bool) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{

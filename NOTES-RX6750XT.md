@@ -67,3 +67,21 @@ A partir da telemetria real de 20 minutos (`local/run/play-20261220-093922.log`,
 - Comparar `Wave32` seletivo ligado vs desligado: `RADV_SELECTIVE_PS_W32=0 /home/marcos/GTA6/VIctory-xmem/play.sh`
 - Testar 6 threads de gravação (1 por core físico do i5-12400F): `/home/marcos/GTA6/VIctory-xmem/play.sh VICTORY_RECORDING_THREADS=6`
 - Testar orçamento maior de VRAM reportada ao título: `/home/marcos/GTA6/VIctory-xmem/play.sh VICTORY_TITLE_VRAM_MB=2560`
+
+---
+
+## Otimizações Portadas do `VIne-xmem` (`feat/forge-rdna4`) em 20/12/2026 (Zero Rewarm)
+
+Após a telemetria real das sessões `14:42`/`14:50` mostrar que `dstorage` em `priority=0` (`nice 0`) adicionava **+4.7 ms de `preparing_ms`** no Linux/Wine (pois o `wineserver` trava prioridades positivas em `nice 0` sem `CAP_SYS_NICE`), revertemos essa decisão e portamos os estágios de maior impacto validados pelo `VIne-xmem` em CPUs `<= 12T` + DDR4:
+
+1. **Reversão + Ajuste `DirectStorage` (`dstorage.rs`):** `<= 12T` agora usa **`2` workers em `THREAD_PRIORITY_IDLE` (`-15` / Linux `nice +19`)** por padrão (`VICTORY_DSTORAGE_PRIORITY=idle|normal|below|lowest|-15|-2..2`).
+2. **Escalonamento `<= 12T` + eliminação de *busy-spins* (`cores.rs`, `list/thin.rs`, `texture/ahead.rs`, `texture/pass.rs`, `apu.rs`, `dsp.rs`):**
+   - `cores::constrained_cpu()` (`<= 12T`), `list::thin` em `4` workers, `uploads ahead` em `2` workers, `apu` em `2` workers e prioridade de fundo adaptativa (`nice +19`).
+   - Substituídos os loops `yield_now()` em `apu.rs` e `dsp.rs` por `Condvar`.
+3. **Stage 2 — `Staging::done_once` + throttle DDR4 (`texture.rs`, `host.rs`, `draw.rs`):**
+   - Flag lock-free `Staging::done_once` para `victory-submit` pular texturas `once` já prontas e retorno antecipado em `refresh_front` vazio.
+   - `RECHECK_FRAMES` (`[8, 24, 80, 240, 1200]`, steady `2400`) e `AUDIT_FRAMES` (`120 → 1200`) para reduzir tráfego repetido em RAM.
+4. **Stage 10 — `um::touches_wc()` (`um.rs`, `um/residency.rs`, `texture.rs`, `host.rs`, `dstorage.rs`):**
+   - Exclui réplicas em RAM cacheada (`residency::COPIED`) de `VRAM_PTES` nos 6 pontos de leitura WC da CPU (com ordenação `COPIED` antes de `mark_vram`/`placed(..., true)` e depois de `placed(..., false)`), eliminando leituras falsas *write-combined*.
+
+**Validação:** `PKG=victory ./build.sh build` OK (zero erros, zero avisos novos), `victory-hle` `41/41` OK, `victory-gpu` `11/11` OK. Sem alteração de `RADV_BUILD_ID` (zero rewarm necessário).

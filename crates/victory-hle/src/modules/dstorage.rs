@@ -48,31 +48,39 @@ const FACTORY: Guid = Guid::new(
 const WORKERS: usize = 4;
 
 /// The reading threads: `VICTORY_DSTORAGE_WORKERS=<n>` (1 to 64), else
-/// `logical / 4` clamped to `[2, WORKERS]`. Each read is synchronous on its
-/// thread, so the threads are the queue depth the drive sees.
+/// `2` on `<= 12` logical CPUs so decompression bursts do not crowd
+/// `victory-submit` and `list::thin`, and `logical / 4` clamped to
+/// `[2, WORKERS]` on larger CPUs.
 fn workers() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
         let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let default = if logical <= SMALL_PROCESSOR_LOGICAL_CPUS {
+            2
+        } else {
+            (logical / 4).clamp(2, WORKERS)
+        };
         std::env::var("VICTORY_DSTORAGE_WORKERS")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|n| (1..=64).contains(n))
-            .unwrap_or((logical / 4).clamp(2, WORKERS))
+            .unwrap_or(default)
     })
 }
 
-/// Logical CPU threshold up to which a host is treated as small-core (e.g. 6C/12T).
-/// On <=12 logical CPUs under Wine/Linux, `THREAD_PRIORITY_LOWEST` (`nice +6`)
-/// starves DirectStorage reads 280-520 ms behind `nice 0` title/submit threads.
+/// Logical CPU threshold up to which a host is treated as constrained (e.g. 6C/12T).
+/// Under Wine/Linux without `CAP_SYS_NICE`, positive Win32 priorities stay at
+/// `nice 0`, so `THREAD_PRIORITY_IDLE` (`-15` -> `nice +19`) prevents DirectStorage
+/// decompression bursts from preempting `victory-submit` and `list::thin`.
 const SMALL_PROCESSOR_LOGICAL_CPUS: usize = 12;
 
 fn worker_priority_for(raw: Option<&str>, logical_cpus: usize) -> i32 {
     if let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(n) = text.parse::<i32>() {
-            return n.clamp(-2, 2);
+            return if n == -15 { -15 } else { n.clamp(-2, 2) };
         }
         match text.to_ascii_lowercase().as_str() {
+            "idle" => return -15,
             "normal" => return 0,
             "below" | "below_normal" => return -1,
             "lowest" => return -2,
@@ -83,16 +91,17 @@ fn worker_priority_for(raw: Option<&str>, logical_cpus: usize) -> i32 {
         }
     }
     if logical_cpus <= SMALL_PROCESSOR_LOGICAL_CPUS {
-        0
+        -15
     } else {
         -2
     }
 }
 
-/// Worker thread priority (`VICTORY_DSTORAGE_PRIORITY`): defaults to `0`
-/// (`THREAD_PRIORITY_NORMAL` / Linux `nice 0`) on hosts with `<= 12` logical
-/// CPUs so streaming batches are not starved behind title threads, and `-2`
-/// (`THREAD_PRIORITY_LOWEST` / Linux `nice +6`) on larger CPUs.
+/// Worker thread priority (`VICTORY_DSTORAGE_PRIORITY`): defaults to `-15`
+/// (`THREAD_PRIORITY_IDLE` / Linux `nice +19`) on hosts with `<= 12` logical
+/// CPUs so streaming decompression yields cleanly to `victory-submit`,
+/// `vkd3d_queue`, and `list::thin`, and `-2` (`THREAD_PRIORITY_LOWEST` /
+/// Linux `nice +6`) on larger CPUs.
 fn worker_priority() -> i32 {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     worker_priority_for(
@@ -2149,7 +2158,7 @@ fn into_destination(
         if victory_gpu::um::lazy::bound(request.destination as usize, len) {
             return into_bound(request.destination as usize, len, queued, fill);
         }
-        let bounce_wc = victory_gpu::um::touches_card(request.destination as usize, len);
+        let bounce_wc = victory_gpu::um::touches_wc(request.destination as usize, len);
         // Raw reads land through the kernel, which does not fault into the
         // GPU side's guard on title buffers; open them first, and until the
         // bytes are there. Also mark the range coming so texture uploads wait
@@ -3293,12 +3302,14 @@ mod tests {
     }
 
     #[test]
-    fn worker_priority_defaults_to_normal_on_12_threads_or_fewer_and_honors_overrides() {
-        assert_eq!(worker_priority_for(None, 6), 0);
-        assert_eq!(worker_priority_for(None, 12), 0);
-        assert_eq!(worker_priority_for(Some(""), 12), 0);
+    fn worker_priority_defaults_to_idle_on_12_threads_or_fewer_and_honors_overrides() {
+        assert_eq!(worker_priority_for(None, 6), -15);
+        assert_eq!(worker_priority_for(None, 12), -15);
+        assert_eq!(worker_priority_for(Some(""), 12), -15);
         assert_eq!(worker_priority_for(None, 16), -2);
         assert_eq!(worker_priority_for(None, 24), -2);
+        assert_eq!(worker_priority_for(Some("idle"), 24), -15);
+        assert_eq!(worker_priority_for(Some("-15"), 24), -15);
         assert_eq!(worker_priority_for(Some("normal"), 24), 0);
         assert_eq!(worker_priority_for(Some("below"), 12), -1);
         assert_eq!(worker_priority_for(Some("lowest"), 12), -2);

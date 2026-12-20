@@ -170,7 +170,7 @@ struct Shared {
     _memory: Vec<u128>,
     event: Option<Event>,
     options: u32,
-    streams: Vec<Mutex<StreamState>>,
+    streams: Vec<(Mutex<StreamState>, Condvar)>,
     /// Commands queued and not yet decoded, and its change.
     in_flight: Mutex<u32>,
     decoded: Condvar,
@@ -237,9 +237,12 @@ unsafe impl Send for Job {}
 fn decode_threads() -> usize {
     static THREADS: OnceLock<usize> = OnceLock::new();
     *THREADS.get_or_init(|| {
-        let default = std::thread::available_parallelism()
-            .map_or(2, |n| n.get() / 4)
-            .clamp(2, 4);
+        let logical = std::thread::available_parallelism().map_or(2, |n| n.get());
+        let default = if logical <= 12 {
+            2
+        } else {
+            (logical / 4).clamp(2, 4)
+        };
         let threads = std::env::var("VICTORY_APU_THREADS")
             .ok()
             .and_then(|v| v.trim().parse().ok())
@@ -262,7 +265,12 @@ fn decode_queue() -> &'static Mutex<mpsc::Sender<Job>> {
                 .name(format!("victory audio decode {i}"))
                 .spawn(move || {
                     #[cfg(windows)]
-                    victory_gpu::cores::pin_background_worker("victory audio decode");
+                    {
+                        victory_gpu::cores::pin_background_worker("victory audio decode");
+                        victory_gpu::cores::set_background_priority(
+                            victory_gpu::cores::constrained_cpu(),
+                        );
+                    }
                     loop {
                         // FIFO across threads: a stream's earlier command is
                         // always taken before its later ones, so waiting for
@@ -287,12 +295,12 @@ thread_local! {
 /// Decodes one command, in its stream's order, and completes its slot.
 fn run(job: Job) {
     let shared = &job.shared;
-    let stream = &shared.streams[job.id.stream as usize];
-    let mut state = lock(stream);
+    let (stream_mu, stream_cv) = &shared.streams[job.id.stream as usize];
+    let mut state = lock(stream_mu);
     while state.next != job.order {
-        drop(state);
-        std::thread::yield_now();
-        state = lock(stream);
+        state = stream_cv
+            .wait(state)
+            .unwrap_or_else(|e| e.into_inner());
     }
     let mut result = ApuResult {
         id: job.id,
@@ -338,6 +346,7 @@ fn run(job: Job) {
         },
     }
     state.next += 1;
+    stream_cv.notify_all();
     drop(state);
     *lock(&job.slot.result) = Some(result);
     {
@@ -422,7 +431,9 @@ pub(crate) extern "system" fn XApuConnect(
             _memory: memory,
             event,
             options: input.options,
-            streams: (0..streams).map(|_| Mutex::default()).collect(),
+            streams: (0..streams)
+                .map(|_| (Mutex::default(), Condvar::new()))
+                .collect(),
             in_flight: Mutex::new(0),
             decoded: Condvar::new(),
         }),
@@ -499,7 +510,7 @@ pub(crate) extern "system" fn XApuEnqueueCommand(
     };
     let shared = &connection.shared;
     let order = {
-        let mut stream = lock(&shared.streams[stream]);
+        let mut stream = lock(&shared.streams[stream].0);
         stream.queued += 1;
         stream.queued - 1
     };

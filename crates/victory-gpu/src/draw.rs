@@ -1392,7 +1392,12 @@ pub(crate) static HEAP_TEXTURES_FULL: AtomicU64 = AtomicU64::new(0);
 
 /// Frames after a whole upload of a texture picked by index at which its
 /// memory is looked at again, each counted from the look before.
-const RECHECK_FRAMES: [u64; 5] = [4, 12, 40, 120, 400];
+const RECHECK_FRAMES: [u64; 5] = [8, 24, 80, 240, 1200];
+
+/// Steady-state recheck cadence (frames) once a non-blank texture has passed
+/// all `RECHECK_FRAMES` unchanged; `texture_slots_remapped()` still wakes any
+/// slot immediately on DirectStorage write or page remap.
+const RECHECK_STEADY_FRAMES: u64 = 2400;
 
 /// How often a texture uploaded from memory that read all zeros is looked
 /// at again: after this many frames, then twice, four and eight times that,
@@ -4953,7 +4958,7 @@ impl State {
                 let trusted = pages.is_some()
                     && prior.is_some_and(|since| since != 0)
                     && !notified
-                    && !(frame + u64::from(index)).is_multiple_of(120);
+                    && !(frame + u64::from(index)).is_multiple_of(1200);
                 let (same, blank, sharp_clamped) = if trusted {
                     (true, false, false)
                 } else if notified {
@@ -5075,7 +5080,7 @@ impl State {
                             None,
                         ),
                         (_, None) => {
-                            let wait = RECHECK_FRAMES[RECHECK_FRAMES.len() - 1];
+                            let wait = RECHECK_STEADY_FRAMES;
                             host.texture_slot_recheck(
                                 index,
                                 write,

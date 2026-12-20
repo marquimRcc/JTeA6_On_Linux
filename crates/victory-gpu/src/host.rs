@@ -8240,7 +8240,7 @@ impl HostList {
                     continue;
                 }
                 Step::Texture(upload) => {
-                    if batch.texture_due(&upload.staging) {
+                    if !upload.staging.is_done_once() && batch.texture_due(&upload.staging) {
                         batch.due.push(upload.staging.clone());
                     }
                     textures.push(upload.clone());
@@ -8688,12 +8688,15 @@ impl Batch {
                 .collect();
             for front in &fronts {
                 for staging in &front.textures {
-                    if self.texture_due(staging) {
+                    if !staging.is_done_once() && self.texture_due(staging) {
                         due.push(staging.clone());
                     }
                 }
             }
             let spans = join_fronts(fronts.iter());
+            if spans.is_empty() && due.is_empty() {
+                return;
+            }
             self.refresh_spans(spans, due, planning);
             return;
         }
@@ -8712,7 +8715,7 @@ impl Batch {
                         touches.push((key, *at, *at + *len));
                     }
                     Step::Texture(upload) => {
-                        if self.texture_due(&upload.staging) {
+                        if !upload.staging.is_done_once() && self.texture_due(&upload.staging) {
                             due.push(upload.staging.clone());
                         }
                     }
@@ -8725,6 +8728,9 @@ impl Batch {
             .into_iter()
             .filter_map(|(key, from, to)| Some((copies.remove(&key)?, from, to)))
             .collect();
+        if spans.is_empty() && due.is_empty() {
+            return;
+        }
         self.refresh_spans(spans, due, planning);
     }
 
@@ -9144,7 +9150,7 @@ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     if crate::safecopy::on() {
         // SAFETY: the destination is mapped writable memory of `len` bytes;
         // a source page that is not there fails the copy.
-        if len >= 64 && crate::um::touches_card(src as usize, len) {
+        if len >= 64 && crate::um::touches_wc(src as usize, len) {
             let whole = unsafe { crate::safecopy::read_wc(dst, src, len) };
             if whole {
                 crate::um::VRAM_READ.fetch_add(len as u64, Ordering::Relaxed);
