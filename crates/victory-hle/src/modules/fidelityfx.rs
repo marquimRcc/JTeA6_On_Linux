@@ -417,6 +417,52 @@ const FFX_STATE_COMPUTE_READ: u32 = 0x4;
 pub(super) const HOST_UNORDERED_ACCESS: u32 = 0x8;
 pub(super) const HOST_COMPUTE_READ: u32 = 0x40;
 
+/// Microseconds of inactivity after which upscaler temporal history is reset
+/// (`VICTORY_UPSCALER_PAUSE_RESET`, default on; 1 second covers pause/map/menus).
+const PAUSE_RESET_US: u64 = 1_000_000;
+
+/// Monotonic microsecond stamp + 1 of the last host upscale dispatch (`0` = never).
+static LAST_UPSCALE_STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn pause_reset_enabled_from(raw: Option<&str>) -> bool {
+    !raw.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
+}
+
+fn pause_reset_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = pause_reset_enabled_from(
+            std::env::var("VICTORY_UPSCALER_PAUSE_RESET").ok().as_deref(),
+        );
+        tracing::info!(
+            on,
+            "upscaler: restart temporal history after >1s pause/menu (VICTORY_UPSCALER_PAUSE_RESET)"
+        );
+        on
+    })
+}
+
+fn stale_after_pause(stamp: u64, now_us: u64) -> bool {
+    stamp != 0 && now_us.saturating_sub(stamp - 1) > PAUSE_RESET_US
+}
+
+pub(super) fn upscaler_pause_reset_due() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+    let now_us = EPOCH
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_micros()
+        .min(u128::from(u64::MAX - 1)) as u64;
+    let prev = LAST_UPSCALE_STAMP.swap(now_us + 1, Relaxed);
+    pause_reset_enabled() && stale_after_pause(prev, now_us)
+}
+
 fn parse_sharpness(raw: Option<&str>) -> f32 {
     raw.and_then(|v| v.trim().parse::<f32>().ok())
         .filter(|v| v.is_finite() && *v > 0.0)
@@ -814,6 +860,10 @@ fn record_dispatch(
         dispatch.settings[0] = 1;
         dispatch.settings[1] = sharpness.to_bits();
     }
+    let pause_reset = upscaler_pause_reset_due();
+    if pause_reset {
+        dispatch.settings[4] |= 1;
+    }
     let has_exposure = !dispatch.resources[3].resource.is_null();
     let title_pre_exposure = f32::from_bits(dispatch.settings[3]);
     let pre_exposure = effective_pre_exposure(title_pre_exposure, has_exposure);
@@ -826,10 +876,14 @@ fn record_dispatch(
     }
     if code == OK {
         victory_gpu::external::output_written(output);
+        let mut fg_inputs = frame_inputs(&title, ctx.creation.description.flags);
+        if pause_reset {
+            fg_inputs.reset = true;
+        }
         list.frame_generation_inputs(
             title.resources[1].resource.cast::<Object>(),
             title.resources[2].resource.cast::<Object>(),
-            frame_inputs(&title, ctx.creation.description.flags),
+            fg_inputs,
         );
         ctx.first_dispatch.call_once(|| {
             tracing::info!(render = ?dispatch.render_size, output = ?output_size, ?backing_extents,
@@ -1035,5 +1089,19 @@ mod tests {
         assert_eq!(effective_pre_exposure(f32::INFINITY, true), expected_unit);
         assert_eq!(effective_pre_exposure(1.0, true), expected_unit);
         assert_eq!(effective_pre_exposure(2.0, true), 2.0 * expected_unit);
+    }
+
+    #[test]
+    fn upscaler_pause_reset_detects_one_second_gap_and_parses_switch() {
+        assert!(pause_reset_enabled_from(None));
+        assert!(pause_reset_enabled_from(Some("")));
+        assert!(pause_reset_enabled_from(Some("1")));
+        assert!(!pause_reset_enabled_from(Some("0")));
+        assert!(!pause_reset_enabled_from(Some("off")));
+        assert!(!pause_reset_enabled_from(Some("FALSE")));
+
+        assert!(!stale_after_pause(0, 5_000_000));
+        assert!(!stale_after_pause(1_000_001, 2_000_000));
+        assert!(stale_after_pause(1_000_001, 2_000_001));
     }
 }

@@ -1091,12 +1091,67 @@ impl State {
     }
 }
 
-/// Draws recorded on the host GPU since the last frame line.
+/// Draws recorded on the host GPU so far (accumulated from closed command lists via [`ListDrawCounts`]).
 static DRAWN: AtomicU64 = AtomicU64::new(0);
 
 /// Draws run on the host so far.
 pub(crate) fn drawn() -> u64 {
     DRAWN.load(Ordering::Relaxed)
+}
+
+/// Per-command-list draw/dispatch/drop counters on a dedicated 64-byte cache
+/// line so parallel recording threads never contend on a shared global atomic
+/// cache line on every draw call; flushed once at [`HostList::close`] / [`Drop`].
+#[repr(align(64))]
+pub(crate) struct ListDrawCounts {
+    drawn: AtomicU64,
+    dispatched: AtomicU64,
+    dropped: AtomicU64,
+}
+
+impl ListDrawCounts {
+    pub(crate) const fn new() -> Self {
+        Self {
+            drawn: AtomicU64::new(0),
+            dispatched: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+        }
+    }
+
+    #[inline]
+    fn bump(counter: &AtomicU64) {
+        counter.store(counter.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn drew(&self) {
+        Self::bump(&self.drawn);
+    }
+
+    #[inline]
+    pub(crate) fn dispatched(&self) {
+        Self::bump(&self.dispatched);
+    }
+
+    #[inline]
+    pub(crate) fn dropped(&self) {
+        Self::bump(&self.dropped);
+    }
+
+    pub(crate) fn flush(&self) {
+        let drawn = self.drawn.swap(0, Ordering::Relaxed);
+        if drawn != 0 {
+            DRAWN.fetch_add(drawn, Ordering::Relaxed);
+        }
+        let dispatched = self.dispatched.swap(0, Ordering::Relaxed);
+        if dispatched != 0 {
+            DISPATCHED.fetch_add(dispatched, Ordering::Relaxed);
+        }
+        let dropped = self.dropped.swap(0, Ordering::Relaxed);
+        if dropped != 0 {
+            DROPPED.fetch_add(dropped, Ordering::Relaxed);
+        }
+    }
 }
 
 /// The draws traced since the last present (diagnostics builds, with
@@ -5768,7 +5823,7 @@ impl State {
         self.window = None;
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_skipped(self.pipeline as This) {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            list.draw_counts.dropped();
             crate::pipeline::note_drop(self.pipeline as This);
             return;
         }
@@ -5780,7 +5835,7 @@ impl State {
         }
         // The ray-tracing structure builder's stages run all or none.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            list.draw_counts.dropped();
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_why(
@@ -5795,7 +5850,7 @@ impl State {
                 pipeline = format_args!("{:#x}", self.pipeline),
                 "a dispatch without a host pipeline dropped"
             );
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            list.draw_counts.dropped();
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_drop(self.pipeline as This);
@@ -5813,7 +5868,7 @@ impl State {
         #[cfg(feature = "diagnostics")]
         BURST_PARTS[0].fetch_add(binding.elapsed().as_nanos() as u64, Ordering::Relaxed);
         if !bound {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            list.draw_counts.dropped();
             // A stage of the structure builder that cannot be bound is a
             // dropped stage: the others stop too.
             if crate::pipeline::is_builder(self.pipeline as This) {
@@ -5876,7 +5931,21 @@ impl State {
         self.tiled(list, p, true, false, None);
         let builder = crate::pipeline::is_builder(self.pipeline as This);
         self.flush_builder_barrier(list, builder);
-        unsafe { list.list.Dispatch(x, y, z) };
+        const D3D12_MAX_DISPATCH_DIM: u32 = 65_535;
+        if x > D3D12_MAX_DISPATCH_DIM || y > D3D12_MAX_DISPATCH_DIM || z > D3D12_MAX_DISPATCH_DIM {
+            once!(
+                groups = format_args!("{x}x{y}x{z}"),
+                pipeline = %p.name,
+                "direct dispatch exceeded D3D12 65,535 group limit; clamping dimensions"
+            );
+        }
+        unsafe {
+            list.list.Dispatch(
+                x.min(D3D12_MAX_DISPATCH_DIM),
+                y.min(D3D12_MAX_DISPATCH_DIM),
+                z.min(D3D12_MAX_DISPATCH_DIM),
+            )
+        };
         if builder {
             self.record_builder_dispatch();
         }
@@ -5900,12 +5969,18 @@ impl State {
             );
         }
         self.buffers_written();
-        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        list.draw_counts.dispatched();
         self.after_dispatch(list, p);
     }
 
     fn after_dispatch(&mut self, list: &HostList, p: &HostPipeline) {
         list.ran_stages(p.run_stages, p.uav_stages);
+        if p.stages
+            .first()
+            .is_some_and(|s| window_cull_barrier_due(&s.shader.hash))
+        {
+            emit_window_cull_barrier(list);
+        }
         #[cfg(feature = "diagnostics")]
         crate::memory::ray_probe::after_dispatch(list, p);
         #[cfg(feature = "diagnostics")]
@@ -6597,14 +6672,14 @@ impl State {
                     #[cfg(feature = "diagnostics")]
                     drop(_sample);
                     self.drew(list, crate::pipeline::host_pipeline(self.pipeline as This));
-                    DRAWN.fetch_add(1, Ordering::Relaxed);
+                    list.draw_counts.drew();
                     true
                 }
                 Err(_) => false,
             };
         crate::query::drawn(list, ran);
         if !ran {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            list.draw_counts.dropped();
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -6829,11 +6904,11 @@ impl State {
             #[cfg(feature = "diagnostics")]
             drop(_sample);
             self.drew(list, crate::pipeline::host_pipeline(self.pipeline as This));
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            list.draw_counts.drew();
         }
         crate::query::drawn(list, ran);
         if !ran {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            list.draw_counts.dropped();
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -6943,11 +7018,11 @@ impl State {
             #[cfg(feature = "diagnostics")]
             drop(_sample);
             self.drew(list, crate::pipeline::host_pipeline(self.pipeline as This));
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            list.draw_counts.drew();
         }
         crate::query::drawn(list, ran);
         if !ran {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            list.draw_counts.dropped();
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -7632,9 +7707,9 @@ impl State {
         // the window reads it with no barrier, and the next clamp moves it
         // back (`crate::indirect`).
         if kind == DISPATCH {
-            DISPATCHED.fetch_add(1, Ordering::Relaxed);
+            list.draw_counts.dispatched();
         } else {
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            list.draw_counts.drew();
         }
         true
     }
@@ -8311,6 +8386,58 @@ const RT_TRACE_SHADERS: [&str; 5] = [
 
 fn rt_indirect_needs_fresh_batch(in_place: bool, is_rt_dispatch: bool, batch_wrote: bool) -> bool {
     in_place && is_rt_dispatch && batch_wrote
+}
+
+const WINDOW_CULL_HASH: &str = "a1f6cdf8874960a9";
+
+fn window_cull_barrier_on_from(raw: Option<&str>) -> bool {
+    !raw.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
+}
+
+fn window_cull_barrier_due(hash: &str) -> bool {
+    if hash != WINDOW_CULL_HASH {
+        return false;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = window_cull_barrier_on_from(
+            std::env::var("VICTORY_WINDOW_CULL_BARRIER").ok().as_deref(),
+        );
+        tracing::info!(
+            on,
+            "distant windows: global barrier after CS_DistanceWindowEmissivesCulling (VICTORY_WINDOW_CULL_BARRIER)"
+        );
+        on
+    })
+}
+
+#[cfg(windows)]
+fn emit_window_cull_barrier(list: &HostList) {
+    if crate::waits::precise()
+        && let Ok(list7) = list.list.cast::<ID3D12GraphicsCommandList7>()
+    {
+        // SAFETY: an open command list with Enhanced Barriers supported.
+        unsafe {
+            crate::waits::record_buffer_or_global(
+                &list7,
+                &crate::waits::COMPUTE_TO_ALL_AND_INDIRECT_UAV,
+            )
+        };
+        list.waited_buf_mem_for(crate::waits::COMPUTE, crate::waits::SHADERS);
+        return;
+    }
+    let barrier = D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        ..Default::default()
+    };
+    // SAFETY: fallback UAV barrier on an open command list.
+    unsafe { list.list.ResourceBarrier(&[barrier]) };
+    list.waited_mem(crate::waits::COMPUTE);
 }
 
 #[cfg(windows)]

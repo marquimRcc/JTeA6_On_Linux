@@ -1669,6 +1669,7 @@ pub(crate) struct HostList {
     ran: std::sync::atomic::AtomicU32,
     /// Host occlusion query segments recorded on this list.
     queries: crate::query::OnList,
+    pub(crate) draw_counts: crate::draw::ListDrawCounts,
     /// Per-consumer stage masks (same 3 × 8-bit lane layout) of stages that
     /// may have written since the last memory barrier covering that consumer
     /// (not cleared by execution-only WAR barriers).
@@ -1712,6 +1713,7 @@ pub(crate) struct HostList {
 
 impl Drop for HostList {
     fn drop(&mut self) {
+        self.draw_counts.flush();
         self.release_vsharp_rings();
     }
 }
@@ -5112,6 +5114,7 @@ impl Host {
                     crate::waits::SHADERS,
                 )),
                 queries: crate::query::OnList::default(),
+                draw_counts: crate::draw::ListDrawCounts::new(),
                 dirty: std::sync::atomic::AtomicU32::new(pack_consumers(
                     crate::waits::ALL_WORK,
                     crate::waits::SHADERS,
@@ -6347,6 +6350,7 @@ impl HostList {
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));
         }
+        self.draw_counts.flush();
     }
 
     /// `work` finds, on a thread of ours, refreshes that belong at this

@@ -1331,7 +1331,8 @@ fn record_dispatch(
     }
 
     let raw = |i: usize| textures[i].as_ref().map_or(null_mut(), |t| t.as_raw());
-    let reset = u32::from(dispatch.settings[4] & 0xff != 0);
+    let pause_reset = super::fidelityfx::upscaler_pause_reset_due();
+    let reset = u32::from((dispatch.settings[4] & 0xff != 0) || pause_reset);
     let title_pre_exposure = f32::from_bits(dispatch.settings[3]);
     let params = XessD3D12ExecuteParams {
         color: raw(0),
@@ -1363,10 +1364,14 @@ fn record_dispatch(
 
     if code == XESS_RESULT_SUCCESS {
         victory_gpu::external::output_written(output_obj);
+        let mut fg_inputs = frame_inputs(dispatch, ctx.create.flags);
+        if pause_reset {
+            fg_inputs.reset = true;
+        }
         list.frame_generation_inputs(
             dispatch.resources[1].resource.cast::<Object>(),
             dispatch.resources[2].resource.cast::<Object>(),
-            frame_inputs(dispatch, ctx.create.flags),
+            fg_inputs,
         );
         let count = ctx.dispatches.fetch_add(1, Ordering::Relaxed) + 1;
         ctx.first_dispatch.call_once(|| {

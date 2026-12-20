@@ -796,6 +796,17 @@ pub(crate) const COMPUTE_TO_ALL_UAV: D3D12_GLOBAL_BARRIER = D3D12_GLOBAL_BARRIER
     ),
 };
 
+/// Global barrier after compute culling dispatches whose UAV writes feed both
+/// indirect draw arguments (`EXECUTE_INDIRECT`) and downstream shaders
+/// (e.g. `CS_DistanceWindowEmissivesCulling`, `a1f6cdf8874960a9`).
+#[cfg(windows)]
+pub(crate) const COMPUTE_TO_ALL_AND_INDIRECT_UAV: D3D12_GLOBAL_BARRIER = D3D12_GLOBAL_BARRIER {
+    SyncBefore: D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+    SyncAfter: D3D12_BARRIER_SYNC_ALL,
+    AccessBefore: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+    AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+};
+
 /// Release-build counters for title barrier group outcomes:
 /// `[0]` WAR execution-only, `[1]` RAW narrowed by `since_wait`, `[2]` skipped
 /// (nothing ran or dirty), `[3]` full RAW, `[4]` unnamed (legacy UAV),

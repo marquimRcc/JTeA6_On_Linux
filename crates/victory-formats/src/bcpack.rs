@@ -34,6 +34,12 @@ const LOW: u32 = 1 << 24;
 /// Input bytes per schedule round.
 const ROUND_BYTES: usize = 8;
 const RECORD_SLACK: usize = 32;
+/// Blocks decoded per strip: matches [`HISTORY`] (256 blocks) so the fixed
+/// 8 KiB record buffer (`256 * 32 + 32 = 8,224` bytes) stays in L1d cache with
+/// zero per-mip heap allocations.
+const STRIP_BLOCKS: usize = HISTORY;
+const MAX_RECORD_STRIDE: usize = 32;
+const STRIP_RECORD_BUF: usize = STRIP_BLOCKS * MAX_RECORD_STRIDE + RECORD_SLACK;
 const STUCK: Error = Error("the stream ends early or is corrupt");
 
 #[path = "bcpack/avx2.rs"]
@@ -350,7 +356,9 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
 }
 
 /// [`decode`] with its paths chosen: AVX2 where `fast`, else the scalar
-/// reference throughout.
+/// reference throughout. Decodes in [`STRIP_BLOCKS`] (256-block) strips into a
+/// fixed 8 KiB stack buffer with a fixed 256-entry history ring so zero heap
+/// allocations occur during texture streaming.
 fn decode_with(
     bc: u8,
     src: &[u8],
@@ -376,25 +384,131 @@ fn decode_with(
         _ => (&[3, 3, 7, 7, 7, 7, 7, 6, 6, 4, 5, 7, 7, 7, 7, 4], 2),
     };
     let stride = widths.len() * per;
-    let records_len = blocks * stride;
-    let mut records = vec![0u8; records_len + RECORD_SLACK];
-    lanes(tables, widths, per, blocks, src, &mut records, fast)?;
-    let records = &records[..records_len];
-    #[cfg(target_arch = "x86_64")]
-    if fast {
-        // SAFETY: `fast` is only passed after `accelerated` asked the CPU.
-        return unsafe { x86::blocks(bc, records, stride, dst, block, tables) };
-    }
-    let records = records.chunks_exact(stride);
-    let out = dst.chunks_exact_mut(block);
+    let use_avx2 = fast && avx2::usable();
+    let mut records = [0u8; STRIP_RECORD_BUF];
     let t = tables;
+
+    let mut vector_lanes = use_avx2.then(|| Lanes::new(widths, per, src));
+    let mut scalar_lanes = (!use_avx2).then(|| ScalarLanes::new(widths, per, src));
+
+    let mut next_strip = |count: usize, final_chunk: bool, buf: &mut [u8]| -> Result<(), Error> {
+        if let Some(vl) = vector_lanes.as_mut() {
+            vl.run(t, buf, count, final_chunk)
+        } else if let Some(sl) = scalar_lanes.as_mut() {
+            sl.run(t, &mut buf[..count * stride], count, final_chunk)
+        } else {
+            unreachable!()
+        }
+    };
+
     match bc {
-        1 => plain(records, out, &t.bc1, &BC1, |s| bc1_residual(t, s), bc1_pack),
-        3 => plain(records, out, &t.bc3, &BC3, |s| bc3_residual(t, s), bc3_pack),
-        4 => plain(records, out, &t.bc4, &BC4, |s| bc4_residual(t, s), bc4_pack),
-        5 => plain(records, out, &t.bc5, &BC5, |s| bc5_residual(t, s), bc5_pack),
-        6 => bc6(records, out, &t.bc6),
-        _ => bc7(records, out, t),
+        1 | 3 | 4 | 5 => {
+            let mut history = [Plain::default(); HISTORY];
+            let mut start = 0;
+            while start < blocks {
+                let count = (blocks - start).min(STRIP_BLOCKS);
+                let final_chunk = start + count == blocks;
+                next_strip(count, final_chunk, &mut records)?;
+                let rec_slice = &records[..count * stride];
+                let out_slice = &mut dst[start * block..(start + count) * block];
+                #[cfg(target_arch = "x86_64")]
+                if fast {
+                    // SAFETY: `fast` is only passed after `accelerated` asked the CPU.
+                    unsafe {
+                        x86::plain(
+                            t,
+                            bc,
+                            start,
+                            &mut history,
+                            rec_slice.chunks_exact(stride),
+                            out_slice.chunks_exact_mut(block),
+                        );
+                    }
+                    start += count;
+                    continue;
+                }
+                let recs = rec_slice.chunks_exact(stride);
+                let out = out_slice.chunks_exact_mut(block);
+                match bc {
+                    1 => plain(start, &mut history, recs, out, &t.bc1, &BC1, |s| bc1_residual(t, s), bc1_pack)?,
+                    3 => plain(start, &mut history, recs, out, &t.bc3, &BC3, |s| bc3_residual(t, s), bc3_pack)?,
+                    4 => plain(start, &mut history, recs, out, &t.bc4, &BC4, |s| bc4_residual(t, s), bc4_pack)?,
+                    _ => plain(start, &mut history, recs, out, &t.bc5, &BC5, |s| bc5_residual(t, s), bc5_pack)?,
+                }
+                start += count;
+            }
+            Ok(())
+        }
+        6 => {
+            let mut history = [(Bc6Ep::default(), Bc6Ix::default()); HISTORY];
+            let mut start = 0;
+            while start < blocks {
+                let count = (blocks - start).min(STRIP_BLOCKS);
+                let final_chunk = start + count == blocks;
+                next_strip(count, final_chunk, &mut records)?;
+                let rec_slice = &records[..count * stride];
+                let out_slice = &mut dst[start * block..(start + count) * block];
+                #[cfg(target_arch = "x86_64")]
+                if fast {
+                    // SAFETY: `fast` is only passed after `accelerated` asked the CPU.
+                    unsafe {
+                        x86::bc6(
+                            t,
+                            start,
+                            &mut history,
+                            rec_slice.chunks_exact(stride),
+                            out_slice.chunks_exact_mut(block),
+                        )?;
+                    }
+                    start += count;
+                    continue;
+                }
+                bc6(
+                    start,
+                    &mut history,
+                    rec_slice.chunks_exact(stride),
+                    out_slice.chunks_exact_mut(block),
+                    &t.bc6,
+                )?;
+                start += count;
+            }
+            Ok(())
+        }
+        _ => {
+            let mut history = [(Bc7Ep::default(), Bc7Ix::default()); HISTORY];
+            let mut start = 0;
+            while start < blocks {
+                let count = (blocks - start).min(STRIP_BLOCKS);
+                let final_chunk = start + count == blocks;
+                next_strip(count, final_chunk, &mut records)?;
+                let rec_slice = &records[..count * stride];
+                let out_slice = &mut dst[start * block..(start + count) * block];
+                #[cfg(target_arch = "x86_64")]
+                if fast {
+                    // SAFETY: `fast` is only passed after `accelerated` asked the CPU.
+                    unsafe {
+                        x86::bc7(
+                            t,
+                            start,
+                            &mut history,
+                            rec_slice.chunks_exact(stride),
+                            out_slice.chunks_exact_mut(block),
+                        )?;
+                    }
+                    start += count;
+                    continue;
+                }
+                bc7(
+                    start,
+                    &mut history,
+                    rec_slice.chunks_exact(stride),
+                    out_slice.chunks_exact_mut(block),
+                    t,
+                )?;
+                start += count;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -646,6 +760,89 @@ fn bucket_of(t: &Tables, model: u8, slot: u32) -> usize {
     bucket(&t.models[usize::from(model)], slot as u16)
 }
 
+/// Stateful scalar lane decoder across strips of blocks.
+struct ScalarLanes<'a> {
+    src: &'a [u8],
+    next: usize,
+    n: usize,
+    per: usize,
+    lanes: [Lane; 16],
+}
+
+impl<'a> ScalarLanes<'a> {
+    fn new(widths: &[u8], per: usize, src: &'a [u8]) -> Self {
+        let mut lanes = [Lane::default(); 16];
+        for (lane, &width) in lanes[..widths.len()].iter_mut().zip(widths) {
+            lane.width = width;
+            lane.need = true;
+        }
+        Self {
+            src,
+            next: 0,
+            n: widths.len(),
+            per,
+            lanes,
+        }
+    }
+
+    fn run(
+        &mut self,
+        t: &Tables,
+        records: &mut [u8],
+        count: usize,
+        final_chunk: bool,
+    ) -> Result<(), Error> {
+        let lanes = &mut self.lanes[..self.n];
+        let stride = self.n * self.per;
+        let full = (1u32 << self.n) - 1;
+        let positions = count * self.per;
+        let (mut pos, mut done, mut idle) = (0, 0u32, 0);
+        let mut at = 0;
+        while pos < positions {
+            let (mut taken, mut moved) = (0, false);
+            for (j, lane) in lanes.iter_mut().enumerate() {
+                let bit = 1 << j;
+                let before = taken;
+                if !lane.stalled {
+                    lane.step(t);
+                }
+                let waiting = lane.out.is_some() && done & bit != 0;
+                let over = final_chunk && done & bit != 0 && pos + 1 == positions;
+                if lane.need && !waiting && !over && taken < ROUND_BYTES {
+                    if let Some(&b) = self.src.get(self.next) {
+                        self.next += 1;
+                        lane.latch = Some(b);
+                        taken += 1;
+                    }
+                }
+                lane.stalled = (lane.need && before >= ROUND_BYTES) || waiting;
+                if !lane.stalled
+                    && let Some(sym) = lane.out.take()
+                {
+                    records[at + j * self.per] = sym;
+                    done |= bit;
+                    moved = true;
+                }
+            }
+            if done == full {
+                pos += 1;
+                at += if pos.is_multiple_of(self.per) {
+                    stride - self.per + 1
+                } else {
+                    1
+                };
+                done = 0;
+                moved = true;
+            }
+            idle = if taken > 0 || moved { 0 } else { idle + 1 };
+            if idle > 3 {
+                return Err(STUCK);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Decodes `per` symbols per block on every lane into `records` (one record
 /// of `widths.len() * per` symbols per block), taking input from `fetch`
 /// (given the lane that takes the byte) in the order of the schedule: each
@@ -653,6 +850,7 @@ fn bucket_of(t: &Tables, model: u8, slot: u32) -> usize {
 ///
 /// One lane step at a time: the reference for the AVX2 schedule ([`lanes`]),
 /// and what runs without it.
+#[cfg(test)]
 fn lanes_scalar(
     t: &Tables,
     widths: &[u8],
@@ -746,6 +944,8 @@ fn accelerated() -> bool {
     })
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 /// The lanes of a stream into `records`: the AVX2 schedule when `fast`, else
 /// [`lanes_scalar`]. `records` must carry at least [`RECORD_SLACK`] trailing bytes.
 fn lanes(
@@ -1032,9 +1232,11 @@ mod x86 {
 
     /// [`plain`] for BC1, BC3, BC4 and BC5: the endpoints one by one, the
     /// indices eight symbols at a time and the codes packed by sums.
-    unsafe fn plain<'a>(
+    pub(super) unsafe fn plain<'a>(
         t: &Tables,
         bc: u8,
+        start: usize,
+        history: &mut [Plain; HISTORY],
         records: impl Iterator<Item = &'a [u8]>,
         out: impl Iterator<Item = &'a mut [u8]>,
     ) {
@@ -1046,12 +1248,11 @@ mod x86 {
                 4 => (&t.bc4, &BC4),
                 _ => (&t.bc5, &BC5),
             };
-            let mut history = vec![Plain::default(); HISTORY];
             let zero = Plain::default();
-            for (i, (s, block)) in records.zip(out).enumerate() {
+            for (i, (s, block)) in (start..).zip(records.zip(out)) {
                 let (ep_ref, ix_ref) = references(s, w.paired);
-                let r = pick(i, ep_ref, &history, dictionary, &zero);
-                let rx = pick(i, ix_ref, &history, dictionary, &zero);
+                let r = pick(i, ep_ref, history, dictionary, &zero);
+                let rx = pick(i, ix_ref, history, dictionary, &zero);
                 let mut v = Plain::default();
                 match bc {
                     1 => {
@@ -1303,16 +1504,17 @@ mod x86 {
     }
 
     /// [`bc7`] with the index residuals and the packing in vectors.
-    unsafe fn bc7<'a>(
+    pub(super) unsafe fn bc7<'a>(
         t: &Tables,
+        start: usize,
+        history: &mut [(Bc7Ep, Bc7Ix); HISTORY],
         records: impl Iterator<Item = &'a [u8]>,
         out: impl Iterator<Item = &'a mut [u8]>,
     ) -> Result<(), Error> {
         // SAFETY: the caller's SSE4.1 and SSSE3.
         unsafe {
-            let mut history = vec![(Bc7Ep::default(), Bc7Ix::default()); HISTORY];
             let zero = (Bc7Ep::default(), Bc7Ix::default());
-            for (i, (s, block)) in records.zip(out).enumerate() {
+            for (i, (s, block)) in (start..).zip(records.zip(out)) {
                 let (ep_ref, ix_ref) = references(s, true);
                 let code = usize::from(s[31] & 15) << 5 | usize::from(s[30] & 31);
                 let ctrl = t.ctrl7[code];
@@ -1350,7 +1552,7 @@ mod x86 {
                         0,
                     ],
                 ];
-                let r = &pick(i, ep_ref, &history, &t.bc7, &zero).0;
+                let r = &pick(i, ep_ref, history, &t.bc7, &zero).0;
                 let mut ep = Bc7Ep {
                     ctrl,
                     ..Default::default()
@@ -1371,7 +1573,7 @@ mod x86 {
                         ep.rows[row][c] = base.wrapping_add(residual);
                     }
                 }
-                let rx = &pick(i, ix_ref, &history, &t.bc7, &zero).1;
+                let rx = &pick(i, ix_ref, history, &t.bc7, &zero).1;
                 let bits = BC7_INDEX[mode];
                 let mut ix = Bc7Ix {
                     bits,
@@ -1407,15 +1609,16 @@ mod x86 {
     }
 
     /// [`bc6`] with the index residuals and the packing in vectors.
-    unsafe fn bc6<'a>(
+    pub(super) unsafe fn bc6<'a>(
         t: &Tables,
+        start: usize,
+        history: &mut [(Bc6Ep, Bc6Ix); HISTORY],
         records: impl Iterator<Item = &'a [u8]>,
         out: impl Iterator<Item = &'a mut [u8]>,
     ) -> Result<(), Error> {
         // SAFETY: the caller's SSE4.1 and SSSE3.
         unsafe {
             let dictionary = &t.bc6;
-            let mut history = vec![(Bc6Ep::default(), Bc6Ix::default()); HISTORY];
             let zero = (
                 Bc6Ep::default(),
                 Bc6Ix {
@@ -1424,7 +1627,7 @@ mod x86 {
                 },
             );
             let z = |v: u16| (v >> 1) ^ (v & 1).wrapping_neg();
-            for (i, (s, block)) in records.zip(out).enumerate() {
+            for (i, (s, block)) in (start..).zip(records.zip(out)) {
                 let (ep_ref, ix_ref) = references(s, true);
                 let mode = s[30].wrapping_add(1);
                 if !(1..=14).contains(&mode) {
@@ -1442,7 +1645,7 @@ mod x86 {
                 } else {
                     (e0, e1)
                 };
-                let r = &pick(i, ep_ref, &history, dictionary, &zero).0;
+                let r = &pick(i, ep_ref, history, dictionary, &zero).0;
                 let mut ep = Bc6Ep::default();
                 // Endpoint 0 at the base precision, the others per channel; the
                 // reference is cut by the mask after the sum.
@@ -1466,7 +1669,7 @@ mod x86 {
                     }
                     ep.e[3] = ep.e[1];
                 }
-                let rx = &pick(i, ix_ref, &history, dictionary, &zero).1;
+                let rx = &pick(i, ix_ref, history, dictionary, &zero).1;
                 let bits = bc6_index_bits(mode);
                 let mut ix = Bc6Ix {
                     mode,
@@ -1499,6 +1702,8 @@ mod x86 {
     ///
     /// # Safety
     /// AVX2, SSE4.1 and SSSE3.
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub unsafe fn blocks(
         bc: u8,
         records: &[u8],
@@ -1512,11 +1717,18 @@ mod x86 {
         unsafe {
             match bc {
                 1 | 3 | 4 | 5 => {
-                    plain(t, bc, records, out);
+                    let mut history = [Plain::default(); HISTORY];
+                    plain(t, bc, 0, &mut history, records, out);
                     Ok(())
                 }
-                6 => bc6(t, records, out),
-                _ => bc7(t, records, out),
+                6 => {
+                    let mut history = [(Bc6Ep::default(), Bc6Ix::default()); HISTORY];
+                    bc6(t, 0, &mut history, records, out)
+                }
+                _ => {
+                    let mut history = [(Bc7Ep::default(), Bc7Ix::default()); HISTORY];
+                    bc7(t, 0, &mut history, records, out)
+                }
             }
         }
     }
@@ -1728,6 +1940,8 @@ const BC4: Widths = widths([8, 8, 0, 0, 0, 0, 0, 0], 16, 0, false);
 const BC5: Widths = widths([8, 8, 8, 8, 0, 0, 0, 0], 32, 0, true);
 
 fn plain<'a>(
+    start: usize,
+    history: &mut [Plain; HISTORY],
     records: impl Iterator<Item = &'a [u8]>,
     out: impl Iterator<Item = &'a mut [u8]>,
     dictionary: &[Plain],
@@ -1735,12 +1949,11 @@ fn plain<'a>(
     residual: impl Fn(&[u8]) -> Plain,
     pack: fn(&Plain, &mut [u8]),
 ) -> Result<(), Error> {
-    let mut history = vec![Plain::default(); HISTORY];
     let zero = Plain::default();
-    for (i, (s, block)) in records.zip(out).enumerate() {
+    for (i, (s, block)) in (start..).zip(records.zip(out)) {
         let (ep_ref, ix_ref) = references(s, w.paired);
-        let ep_ref = &pick(i, ep_ref, &history, dictionary, &zero).ep;
-        let ix_ref = &pick(i, ix_ref, &history, dictionary, &zero).ix;
+        let ep_ref = &pick(i, ep_ref, history, dictionary, &zero).ep;
+        let ix_ref = &pick(i, ix_ref, history, dictionary, &zero).ix;
         let mut v = residual(s);
         for ((v, r), bits) in v.ep.iter_mut().zip(ep_ref).zip(w.ep) {
             *v = v.wrapping_add(*r) & ((1u16 << bits) - 1) as u8;
@@ -1968,13 +2181,14 @@ fn bc7_precision(ctrl: u16) -> [u8; 4] {
 }
 
 fn bc7<'a>(
+    start: usize,
+    history: &mut [(Bc7Ep, Bc7Ix); HISTORY],
     records: impl Iterator<Item = &'a [u8]>,
     out: impl Iterator<Item = &'a mut [u8]>,
     t: &Tables,
 ) -> Result<(), Error> {
-    let mut history = vec![(Bc7Ep::default(), Bc7Ix::default()); HISTORY];
     let zero = (Bc7Ep::default(), Bc7Ix::default());
-    for (i, (s, block)) in records.zip(out).enumerate() {
+    for (i, (s, block)) in (start..).zip(records.zip(out)) {
         let (ep_ref, ix_ref) = references(s, true);
         let ctrl = t.ctrl7[usize::from(s[31] & 15) << 5 | usize::from(s[30] & 31)];
         if ctrl == 0 {
@@ -2009,7 +2223,7 @@ fn bc7<'a>(
                 0,
             ],
         ];
-        let r = &pick(i, ep_ref, &history, &t.bc7, &zero).0;
+        let r = &pick(i, ep_ref, history, &t.bc7, &zero).0;
         let mut ep = Bc7Ep {
             ctrl,
             ..Default::default()
@@ -2032,7 +2246,7 @@ fn bc7<'a>(
             }
         }
         let bits = BC7_INDEX[mode];
-        let rx = &pick(i, ix_ref, &history, &t.bc7, &zero).1;
+        let rx = &pick(i, ix_ref, history, &t.bc7, &zero).1;
         let mut ix = Bc7Ix {
             bits,
             ..Default::default()
@@ -2435,11 +2649,12 @@ fn bc6_index_bits(mode: u8) -> u8 {
 }
 
 fn bc6<'a>(
+    start: usize,
+    history: &mut [(Bc6Ep, Bc6Ix); HISTORY],
     records: impl Iterator<Item = &'a [u8]>,
     out: impl Iterator<Item = &'a mut [u8]>,
     dictionary: &[(Bc6Ep, Bc6Ix)],
 ) -> Result<(), Error> {
-    let mut history = vec![(Bc6Ep::default(), Bc6Ix::default()); HISTORY];
     let zero = (
         Bc6Ep::default(),
         Bc6Ix {
@@ -2453,7 +2668,7 @@ fn bc6<'a>(
             acc | u16::from(a >> k & 1) << (2 * k) | u16::from(b >> k & 1) << (2 * k + 1)
         })
     };
-    for (i, (s, block)) in records.zip(out).enumerate() {
+    for (i, (s, block)) in (start..).zip(records.zip(out)) {
         let (ep_ref, ix_ref) = references(s, true);
         let mode = s[30].wrapping_add(1);
         if !(1..=14).contains(&mode) {
@@ -2471,7 +2686,7 @@ fn bc6<'a>(
         } else {
             (e0, e1)
         };
-        let r = &pick(i, ep_ref, &history, dictionary, &zero).0;
+        let r = &pick(i, ep_ref, history, dictionary, &zero).0;
         let mut ep = Bc6Ep::default();
         // Endpoint 0 at the base precision, the others per channel; the
         // reference is cut by the mask after the sum.
@@ -2495,7 +2710,7 @@ fn bc6<'a>(
             }
             ep.e[3] = ep.e[1];
         }
-        let rx = &pick(i, ix_ref, &history, dictionary, &zero).1;
+        let rx = &pick(i, ix_ref, history, dictionary, &zero).1;
         let bits = bc6_index_bits(mode);
         let mut ix = Bc6Ix {
             mode,
@@ -3414,6 +3629,44 @@ mod tests {
             let mut fast_dst = vec![0u8; records.len() * 8];
             decode_with(1, &src, &mut fast_dst, &t, true).unwrap();
             assert_eq!(fast_dst, scalar_dst);
+        }
+    }
+
+    #[test]
+    fn strip_decoding_matches_whole_buffer_across_256_block_boundaries() {
+        let t = Tables::parse(&tables()).unwrap();
+        let cases: [(u8, usize); 6] = [(1, 8), (3, 16), (4, 8), (5, 16), (6, 16), (7, 16)];
+        for (&(widths, per), &(bc, block)) in LAYOUTS.iter().zip(&cases) {
+            let stride = widths.len() * per;
+            for blocks in [1, 255, 256, 257, 511, 512, 513, 1025] {
+                let mut recs = random_records(widths, per, blocks, bc == 7);
+                if bc == 6 {
+                    for r in &mut recs {
+                        r[30] %= 14;
+                    }
+                }
+                let src = stream(&t, widths, per, &recs);
+                let mut whole = vec![0u8; blocks * stride + RECORD_SLACK];
+                lanes(&t, widths, per, blocks, &src, &mut whole, false).unwrap();
+                assert_eq!(&whole[..blocks * stride], recs.concat());
+
+                let mut scalar_dst = vec![0u8; blocks * block];
+                decode_with(bc, &src, &mut scalar_dst, &t, false).unwrap();
+
+                #[cfg(target_arch = "x86_64")]
+                if accelerated() {
+                    let mut fast_dst = vec![0u8; blocks * block];
+                    decode_with(bc, &src, &mut fast_dst, &t, true).unwrap();
+                    assert_eq!(fast_dst, scalar_dst, "BC{bc} fast vs scalar at {blocks} blocks");
+
+                    let mut whole_fast = vec![0u8; blocks * block];
+                    unsafe {
+                        x86::blocks(bc, &whole[..blocks * stride], stride, &mut whole_fast, block, &t)
+                            .unwrap();
+                    }
+                    assert_eq!(fast_dst, whole_fast, "BC{bc} strip vs one-shot at {blocks} blocks");
+                }
+            }
         }
     }
 }
