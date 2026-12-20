@@ -1,7 +1,7 @@
 # VIctory-xmem — Notas de Tuning RX 6750 XT 12GB (RDNA 2 / Wayland)
 
-**Branch:** `victory-rx6750xt-tuning` (base: `bc754df`)  
-**Hardware:** AMD Radeon RX 6750 XT 12 GB (`0x73df`, RDNA 2 / `GFX10.3`), Core i5-12400F (6C/12T), 32 GB RAM, 2560x1440 @ 144 Hz (KDE Plasma Wayland).
+**Repositório:** `https://github.com/marquimRcc/JTeA6_On_Linux` (**Linux Only** — `main`)  
+**Hardware:** AMD Radeon RX 6750 XT 12 GB (`0x73df`, RDNA 2 / `GFX10.3`), Core i5-12400F (6C/12T), 32 GB RAM, 2560x1440 @ 144 Hz (Regata OS 26 / KDE Plasma Wayland VRR).
 
 ## Configuração Validada (19/12/2026)
 
@@ -37,3 +37,33 @@ Comando testado:
    - **Resultado:** Não fez diferença perceptível de FPS.
 2. **Desligando Ray Tracing (`VICTORY_BVH_BUILDER=0 VICTORY_XESS=quality`):**
    - **Resultado:** Qualidade de imagem não ficou boa (perda visual sem RT).
+
+---
+
+## Otimizações Implementadas em 20/12/2026 (Bloco 1 + Bloco 2)
+
+A partir da telemetria real de 20 minutos (`local/run/play-20261220-093922.log`, onde a RX 6750 XT rodou 100% GPU-bound a `18–21 FPS` base / `36–42 FPS` FG e o DirectStorage apresentou caudas `batch_p95 = 262–524 ms` por *starvation* de prioridade), foram aplicadas duas frentes de otimização específicas para **Linux + Core i5-12400F (6C/12T) + RDNA 2 (`GFX10_3`)**:
+
+### Bloco 1 — Runtime Rust (`50b6168`)
+1. **`DirectStorage` com prioridade normal automática em CPUs `<= 12` threads (`dstorage.rs`):**
+   - Em vez de `THREAD_PRIORITY_LOWEST` (`-2`, mapeado para `nice +6` no Wine/Linux CFS), processadores com `<= 12` CPUs lógicas usam `0` (`THREAD_PRIORITY_NORMAL` / `nice 0`) por padrão, evitando preempção dos 3 workers pelas threads de render/submissão.
+   - Override opcional: `VICTORY_DSTORAGE_PRIORITY=normal|below|lowest|-2..2`.
+2. **`BCPack` decodificado em tiras (*strips*) de 256 blocos na L1 (`bcpack.rs`):**
+   - Substitui `Vec` temporários no heap por decodificação em fatias de 256 blocos (buffer fixo de `8 KiB` na stack + anel `history` de 256 entradas na stack, zero alocações no heap), reduzindo pressão de cache L2/L3 e latência por lote do DirectStorage.
+3. **`VICTORY_UPSCALER_PAUSE_RESET=1` (default `on` em `fidelityfx.rs` e `xess.rs`):**
+   - Ao ficar `> 1s` sem executar o upscaler (menus, mapa, cutscenes 2D ou pausa), reinicia automaticamente a acumulação temporal no XeSS/FSR e propaga `reset = true` ao Frame Generation 3.1.6 Direct, eliminando *ghosting* na retomada.
+4. **`VICTORY_WINDOW_CULL_BARRIER=1` (default `on` em `waits.rs` e `draw.rs`):**
+   - Insere barreira UAV global (`COMPUTE_SHADER` → `ALL_COMMANDS | DRAW_INDIRECT`) após `CS_DistanceWindowEmissivesCulling` (`a1f6cdf8874960a9`), evitando cintilação/corrida em janelas emissivas distantes.
+5. **Contadores `ListDrawCounts` alinhados a 64 bytes por `HostList` + Clamp de `Dispatch <= 65535` (`draw.rs`, `host.rs`):**
+   - Acumula `draws`, `compute_dispatches`, `indirect_commands` e `work_commands` localmente por command list (sem *false sharing* entre threads de gravação) e descarrega uma única vez no `close()`/`Drop`, eliminando ~12.000 `fetch_add` atômicos globais por frame.
+
+### Bloco 2 — Mesa 26.3.1 / RADV para RDNA 2 (`GFX10_3`) (`2930ef3`)
+1. **`Selective PS Wave32` desbloqueado para `GFX10_3` (`patches/mesa.patch` / `radv_pipeline_graphics.c`):**
+   - O *retry* automático em `Wave32` (`radv_fs_w32_retry_ctx`, controlado por `RADV_SELECTIVE_PS_W32`, ativo por padrão) para fragment shaders pesados (`>= 84 VGPRs` ou com *VGPR spilling*) estava restrito a `gfx_level >= GFX11`.
+   - Como RDNA 2 (`GFX10_3`) possui suporte nativo completo a Wave32 no ACO/RADV, a guarda foi reduzida para `gfx_level >= GFX10_3`, aumentando a ocupação de ondas nos CUs da RX 6750 XT nos shaders de iluminação/materiais mais pesados.
+   - `RADV_BUILD_ID` atualizado para `(8360c625e174771f9fa9eb8430fccc45872e79c4 ffad4e7c66e7ba9e)` e **100% dos pipelines pré-aquecidos** (`6686/6686` early native, `99924/99924` totais, `0` falhas) no cache `4a902afbcb5a0f02`.
+
+### Knobs Úteis para Testes A/B Futuros
+- Comparar `Wave32` seletivo ligado vs desligado: `RADV_SELECTIVE_PS_W32=0 /home/marcos/GTA6/VIctory-xmem/play.sh`
+- Testar 6 threads de gravação (1 por core físico do i5-12400F): `/home/marcos/GTA6/VIctory-xmem/play.sh VICTORY_RECORDING_THREADS=6`
+- Testar orçamento maior de VRAM reportada ao título: `/home/marcos/GTA6/VIctory-xmem/play.sh VICTORY_TITLE_VRAM_MB=2560`
