@@ -711,7 +711,7 @@ index 06dcc25..128f547 100644
  
        if (buffer->vk.create_flags & VK_BUFFER_CREATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT) {
 diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
-index 6abb751..105ff5b 100644
+index 6abb751..08ea3a4 100644
 --- a/src/amd/vulkan/radv_cmd_buffer.c
 +++ b/src/amd/vulkan/radv_cmd_buffer.c
 @@ -68,7 +68,7 @@ typedef enum {
@@ -1280,7 +1280,7 @@ index 6abb751..105ff5b 100644
        cmd_buffer->state.flush_bits |= cmd_buffer->active_query_flush_bits;
  
 +      const bool can_defer_rb_flush =
-+         radv_l2_lazy_noncoherent(device) && pdev->info.gfx_level >= GFX11 && pdev->info.gfx_level < GFX12 &&
++         radv_l2_lazy_noncoherent(device) && pdev->info.gfx_level >= GFX10_3 && pdev->info.gfx_level < GFX12 &&
 +         device->ws->cs_mark_rb_flags && cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY &&
 +         cmd_buffer->qf == RADV_QUEUE_GENERAL && !cmd_buffer->gang.cs;
 +
@@ -1357,7 +1357,7 @@ index 6abb751..105ff5b 100644
 +               device->ws->cs_mark_l2_wb_flags(cmd_buffer->cs->b, false, cmd_buffer->state.needs_pre_rb_l2_wb,
 +                                               cmd_buffer->state.emitted_l2_wb);
 +         }
-+         if (radv_l2_lazy_noncoherent(device) && pdev->info.gfx_level >= GFX11 && pdev->info.gfx_level < GFX12 &&
++         if (radv_l2_lazy_noncoherent(device) && pdev->info.gfx_level >= GFX10_3 && pdev->info.gfx_level < GFX12 &&
 +             device->ws->cs_mark_rb_flags && cmd_buffer->qf == RADV_QUEUE_GENERAL && !cmd_buffer->gang.cs) {
 +            uint8_t leaves_rb = 0;
 +            if (cmd_buffer->state.rb_color_dirty)
