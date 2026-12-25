@@ -111,6 +111,9 @@ impl BindFailed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Order {
     Next,
+    /// A hide in a queue's order that no later work needs: it waits for a queue point that binds anyway, and goes
+    /// away if its pages are shown again first. A flush over its range binds it like any other.
+    Hide,
     List(u64),
     /// A synchronous bind whose addresses are not yet published to unrelated queue-point
     /// submissions (such as a fresh `own_leaving` image block or a `keep_cpu` redirect).
@@ -320,6 +323,9 @@ pub(crate) struct Pending {
     queue: Mutex<Option<Queue>>,
     waiting: AtomicUsize,
     public_waiting: AtomicUsize,
+    /// Of `public_waiting`, what the next queue point must not leave waiting: all but [`Order::Hide`].
+    pressing: AtomicUsize,
+    hides: AtomicUsize,
     busy_stripes: AtomicU64,
     done: Condvar,
     #[cfg(test)]
@@ -332,6 +338,8 @@ impl Pending {
             queue: Mutex::new(None),
             waiting: AtomicUsize::new(0),
             public_waiting: AtomicUsize::new(0),
+            pressing: AtomicUsize::new(0),
+            hides: AtomicUsize::new(0),
             busy_stripes: AtomicU64::new(0),
             done: Condvar::new(),
             #[cfg(test)]
@@ -347,11 +355,13 @@ impl Pending {
         let in_flight: usize = queue.in_flight.iter().map(|flight| flight.taken.len()).sum();
         let n = queue.entries.0.len() + in_flight + queue.kept.len();
         let mut public = queue.kept.iter().filter(|(order, _)| order.at_queue_point()).count();
+        let mut hides = 0;
         let mut stripes = 0u64;
         for (&at, waiting) in &queue.entries.0 {
             if waiting.order.at_queue_point() {
                 public += 1;
             }
+            hides += usize::from(waiting.order == Order::Hide);
             stripes |= stripe_mask(at, waiting.end);
         }
         for flight in &queue.in_flight {
@@ -362,7 +372,10 @@ impl Pending {
                 stripes |= stripe_mask(bind.at, bind.end());
             }
         }
+        let kept_with_hides = queue.kept.iter().filter(|(order, _)| *order == Order::Hide).count();
         self.busy_stripes.store(stripes, Ordering::Release);
+        self.hides.store(hides, Ordering::Release);
+        self.pressing.store(public - hides - kept_with_hides, Ordering::Release);
         self.waiting.store(n, Ordering::Release);
         self.public_waiting.store(public, Ordering::Release);
     }
@@ -487,12 +500,18 @@ impl Pending {
         self.waiting.load(Ordering::Acquire) != 0
     }
 
-    pub(crate) fn public_len(&self) -> usize {
-        self.public_waiting.load(Ordering::Acquire)
-    }
-
     pub(crate) fn public_busy(&self) -> bool {
         self.public_waiting.load(Ordering::Acquire) != 0
+    }
+
+    /// How much waits that the next queue point must bind.
+    pub(crate) fn pressing(&self) -> usize {
+        self.pressing.load(Ordering::Acquire)
+    }
+
+    /// How many hides wait that may wait for longer.
+    pub(crate) fn hides(&self) -> usize {
+        self.hides.load(Ordering::Acquire)
     }
 
     pub(crate) fn will_show(&self, at: u64, end: u64, bound: impl Fn(u64, u64) -> bool) -> bool {
@@ -677,6 +696,43 @@ mod tests {
             )
             .expect("the driver takes the batch");
         seen
+    }
+
+    #[test]
+    fn a_hide_that_may_wait_goes_away_when_its_page_is_shown_again() {
+        let shown = |pending: &Pending| {
+            let mut seen = Vec::new();
+            let bind = |batch: &[Bind]| {
+                seen.extend_from_slice(batch);
+                Ok(())
+            };
+            pending.flush(None, |order| order.at_queue_point() && order != Order::Hide, bind, |_| {}).expect("the driver takes the batch");
+            seen
+        };
+        let pending = Pending::new();
+        let freed = Arc::new(());
+        pending.stage(nothing(0, 2 * P), Order::Hide, Some(Box::new(freed.clone())));
+        assert_eq!((pending.pressing(), pending.hides()), (0, 1));
+        pending.stage(pages(1, 4 * P, P, 0), Order::Next, None);
+        assert_eq!(pending.pressing(), 1);
+        assert_eq!(shown(&pending), vec![pages(1, 4 * P, P, 0)], "the hide waits on");
+        assert_eq!((pending.pressing(), pending.hides()), (0, 1));
+
+        pending.stage(pages(1, 0, P, 0), Order::Next, None);
+        assert_eq!(shown(&pending), vec![pages(1, 0, P, 0)]);
+        assert_eq!(Arc::strong_count(&freed), 2, "what a hide keeps stays while a part of it waits");
+        pending.stage(pages(1, P, P, 0), Order::Next, None);
+        assert_eq!(shown(&pending), vec![pages(1, P, P, 0)]);
+        assert_eq!((pending.pressing(), pending.hides()), (0, 0));
+
+        pending.stage(nothing(0, P), Order::Hide, None);
+        let mut seen = Vec::new();
+        let bind = |batch: &[Bind]| {
+            seen.extend_from_slice(batch);
+            Ok(())
+        };
+        pending.flush(Some((0, P)), |_| true, bind, |_| {}).expect("the driver takes the batch");
+        assert_eq!(seen, vec![nothing(0, P)], "a reach over the page binds it");
     }
 
     #[test]

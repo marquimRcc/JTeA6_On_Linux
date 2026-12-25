@@ -2251,7 +2251,9 @@ fn stage_card(
             let kept = (!dead_pools.is_empty()).then(|| {
                 Box::new(DeferredPoolFree(std::mem::take(dead_pools))) as Box<dyn std::any::Any + Send>
             });
-            WAITING.stage(entry, binds::Order::Next, kept);
+            // From `unmap`, or a map of plain pages over ones the card was shown (integrated graphics).
+            let order = if entry.source == binds::Source::Nothing { binds::Order::Hide } else { binds::Order::Next };
+            WAITING.stage(entry, order, kept);
             None
         }
         CardStep::Free | CardStep::Keep => None,
@@ -5349,11 +5351,38 @@ pub fn flush_pending_reveals() -> u64 {
     flush_waiting(None, |o| o != binds::Order::Later, bind_stats::Why::Other)
 }
 
+/// Queue points a hide may wait through beside shows that bind without it, and alone. A frame has about twenty: most
+/// pages that come back do so within five frames.
+const HIDES_WAIT: u32 = 200;
+const HIDES_WAIT_ALONE: u32 = 400;
+/// Hides that go with the next show however short they have waited.
+const HIDES_MOST: usize = 256;
+static HIDES_WAITED: AtomicU32 = AtomicU32::new(0);
+static LATE_HIDES: pengvin_core::cuts::Cut = pengvin_core::cuts::Cut::new(110);
+
+pub fn register_cuts() {
+    LATE_HIDES.register("binds-hides");
+}
+
 pub fn flush_at_queue_point() -> u64 {
     if !WAITING.public_busy() {
         return 0;
     }
-    flush_waiting(None, binds::Order::at_queue_point, bind_stats::Why::QueuePoint)
+    // A page-table write empties the card: the kernel starts it once all sent work is done, and the next job waits for
+    // it. Each entry adds its own writes, so a hide costs as much as a show, and the title shows most hidden pages
+    // again within a few frames. Until a hide goes the card can still read the page: its memory is kept with the
+    // entry, and a retile of the page binds it first (`flush_pending_reveals_overlapping`).
+    let hides = WAITING.hides();
+    let waited = if hides == 0 { 0 } else { HIDES_WAITED.fetch_add(1, Ordering::Relaxed) + 1 };
+    let pressing = WAITING.pressing() != 0;
+    let hides_too = waited >= if pressing { HIDES_WAIT } else { HIDES_WAIT_ALONE } || hides > HIDES_MOST || !LATE_HIDES.on();
+    if !pressing && !hides_too {
+        return 0;
+    }
+    if hides == 0 || hides_too {
+        HIDES_WAITED.store(0, Ordering::Relaxed);
+    }
+    flush_waiting(None, |o| o.at_queue_point() && (hides_too || o != binds::Order::Hide), bind_stats::Why::QueuePoint)
 }
 
 pub fn waits_later(at: usize, len: usize) -> bool {
@@ -5410,7 +5439,7 @@ pub fn defer_in_order<T>(f: impl FnOnce() -> T) -> T {
     let out = f();
     drop(put);
     let most = if joins_binds() { MAX_JOINED } else { MAX_WAITING };
-    if WAITING.public_len() > most {
+    if WAITING.pressing() > most {
         flush_waiting(None, |o| o == binds::Order::Next, bind_stats::Why::Other);
     }
     out

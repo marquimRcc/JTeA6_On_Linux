@@ -258,6 +258,7 @@ fn sun_resolve_words(fit: u8) -> [u32; 2] {
 
 pub use object_store::filled_beside;
 pub fn enable_shadow_batch() {
+    crate::um::register_cuts();
     list::depth::TABLES.register("shadows-tables");
     list::rows::ROWS.register("rows-color");
     list::rows::LOOSE.register("rows-any-order");
