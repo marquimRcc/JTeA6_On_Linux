@@ -328,7 +328,6 @@ impl Twin {
             return None;
         }
         let (memory, cpu) = um.card_memory(bytes as u64, Origin::Ours, Site::UmPool)?;
-        PARTS.iter().for_each(|part| part.cut.register(part.name));
         CARD.store(cpu + lead, Ordering::Release);
         AT.store(at, Ordering::SeqCst);
         fence(Ordering::SeqCst);
@@ -398,9 +397,14 @@ pub(super) fn keep(um: &Um, base: Option<usize>) -> bool {
         *held = None;
         return false;
     }
-    let Some(base) = base.filter(|_| PARTS.iter().any(Part::wanted)) else {
+    let Some(base) = base else {
         return false;
     };
+    // With `dev.cuts` a cut is off until it registers, so register before asking whether any part is wanted.
+    PARTS.iter().for_each(|part| part.cut.register(part.name));
+    if !PARTS.iter().any(Part::wanted) {
+        return false;
+    }
     *held = Twin::make(um, base);
     held.is_some() && PARTS[0].shown.load(Ordering::Relaxed)
 }
