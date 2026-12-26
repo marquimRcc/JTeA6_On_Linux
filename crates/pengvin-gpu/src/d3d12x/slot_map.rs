@@ -2207,9 +2207,10 @@ impl SlotMap {
         } else {
             span_bits(from, from + (count as u64 - 1) * SLOT)
         };
-        if block.named.load(Ordering::Acquire) & mask != 0 {
-            return Err(store);
-        }
+        // Widen the fast path to slots that already name an image: instead of
+        // bailing to the lock-held slow path, store lock-free and reconcile the
+        // now-stale named records immediately afterwards.
+        let named_before = block.named.load(Ordering::Acquire);
         if tid + 1 > self.fast_writers_hi.load(Ordering::Relaxed) {
             self.fast_writers_hi.fetch_max(tid + 1, Ordering::Release);
         }
@@ -2227,7 +2228,7 @@ impl SlotMap {
             .view_gen
             .store(vgen.wrapping_add(1), Ordering::Release);
         std::sync::atomic::compiler_fence(Ordering::SeqCst);
-        let raced = block.named.load(Ordering::Relaxed) & mask != 0
+        let raced = block.named.load(Ordering::Relaxed) & mask & !named_before != 0
             || self.unknown.load(Ordering::Relaxed) != 0;
         my_slot.active.store(0, Ordering::Release);
         if pengvin_probe::ON {
@@ -2241,7 +2242,10 @@ impl SlotMap {
                 Ordering::Relaxed,
             );
         }
-        if raced {
+        // The stale named bits are reconciled only once the writer no longer
+        // holds its `active` mark: a rewriter waits for that mark while holding
+        // the shard lock this reconcile takes.
+        if raced || named_before & mask != 0 {
             self.reconcile_raced_non_image_range(self.slot_shard(from), from, count);
         }
         Ok(())
