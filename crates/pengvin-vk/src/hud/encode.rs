@@ -1,13 +1,19 @@
 //! The panel's sRGB pixels as the swapchain image's own.
 
+use crate::vk::output_colour::Conversion;
 use crate::vk::ffi::{
     VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2R10G10B10_UNORM_PACK32, VK_FORMAT_B8G8R8A8_SRGB,
     VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VkFormat,
 };
 
 /// A texel's four bytes for each sRGB colour: on an HDR10 picture ST 2084 with white at `hdr10_white` nits, on any
-/// other (`None`) the colour as it is. `None` for a format the HUD is not drawn on.
-pub(crate) fn encoder(format: VkFormat, hdr10_white: Option<f32>) -> Option<impl Fn([u8; 3]) -> u32 + Copy> {
+/// other (`None`) the colour as it is, or in the output's colour where the picture is (`conversion`). `None` for a
+/// format the HUD is not drawn on.
+pub(crate) fn encoder(
+    format: VkFormat,
+    hdr10_white: Option<f32>,
+    conversion: Option<Conversion>,
+) -> Option<impl Fn([u8; 3]) -> u32 + Copy> {
     let texel: fn([u8; 3], f32) -> u32 = match (format, hdr10_white.is_some()) {
         (VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_B8G8R8A8_SRGB, false) => |[r, g, b], _| u32::from_le_bytes([b, g, r, 255]),
         (VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB, false) => |[r, g, b], _| u32::from_le_bytes([r, g, b, 255]),
@@ -18,7 +24,7 @@ pub(crate) fn encoder(format: VkFormat, hdr10_white: Option<f32>) -> Option<impl
         _ => return None,
     };
     let white = hdr10_white.unwrap_or_default();
-    Some(move |colour| texel(colour, white))
+    Some(move |colour| texel(conversion.map_or(colour, |c| c.bytes(colour)), white))
 }
 
 fn widen(c: u8) -> u32 {
@@ -90,4 +96,20 @@ pub(super) fn drawn_runs(alpha: &[u8], width: usize) -> Vec<super::Run> {
         }
     }
     runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panel_copied_onto_a_converted_picture_is_converted_too() {
+        let primaries = [[0.681580, 0.312805], [0.276260, 0.640518], [0.140488, 0.054932], [0.312423, 0.329444]];
+        let conversion = Conversion::between(&primaries);
+        let converted = encoder(VK_FORMAT_B8G8R8A8_UNORM, None, conversion).unwrap();
+        assert_eq!(converted([200, 120, 40]).to_le_bytes(), [51, 124, 190, 255]);
+        assert_eq!(converted([90, 90, 90]).to_le_bytes(), [90, 90, 90, 255]);
+        let plain = encoder(VK_FORMAT_B8G8R8A8_UNORM, None, None).unwrap();
+        assert_eq!(plain([200, 120, 40]).to_le_bytes(), [40, 120, 200, 255]);
+    }
 }

@@ -2,6 +2,7 @@ use super::VkError;
 use super::context::{PushLayout, Sampler, VkContext};
 use super::ffi::*;
 use super::image::{NativeImage, RenderUse};
+use super::output_colour::Conversion;
 use pengvin_probe::Mutex;
 
 pengvin_core::switch!(STACK_HDR = "dev.gpu.stack_hdr", NvidiaAndNvk, Launch,
@@ -393,6 +394,8 @@ pub struct Composer {
     format: VkFormat,
     output: Output,
     grid_format: VkFormat,
+    /// What the planes drawn onto the target are converted with, once each; those on the grid are as it is resolved.
+    conversion: Option<Conversion>,
     layout: PushLayout,
     _sampler: Sampler<'static>,
     pipelines: Pipelines,
@@ -427,8 +430,18 @@ enum Composition {
 
 impl Composer {
     pub fn new(ctx: &'static VkContext, format: VkFormat, output: Output) -> Result<Self, VkError> {
+        Self::converting(ctx, format, output, None)
+    }
+
+    /// A composer whose SDR picture is converted to its output's colour (`display.output_colour`).
+    pub(crate) fn converting(
+        ctx: &'static VkContext,
+        format: VkFormat,
+        output: Output,
+        conversion: Option<Conversion>,
+    ) -> Result<Self, VkError> {
         let grade = Grade::asked().map(Grade::constants);
-        Self::create(ctx, format, output, grade, &grade::ENABLED)
+        Self::create(ctx, format, output, grade, &grade::ENABLED, conversion)
     }
 
     #[cfg(feature = "frame-work")]
@@ -442,7 +455,7 @@ impl Composer {
         if grade.is_some_and(|g| g.into_iter().map(f32::from_bits).any(|v| !v.is_finite() || v.abs() > 16.0)) {
             return Err(VkError::InvalidArgument("invalid recorded colour correction".into()));
         }
-        Self::create(ctx, VK_FORMAT_R8G8B8A8_UNORM, Output::Sdr, grade, &FIXED)
+        Self::create(ctx, VK_FORMAT_R8G8B8A8_UNORM, Output::Sdr, grade, &FIXED, None)
     }
 
     fn sampler(ctx: &'static VkContext, filter: u32) -> Result<Sampler<'static>, VkError> {
@@ -475,6 +488,7 @@ impl Composer {
         output: Output,
         grade: Option<[u32; 7]>,
         colour_filter: &'static std::sync::atomic::AtomicBool,
+        conversion: Option<Conversion>,
     ) -> Result<Self, VkError> {
         let sampler = Self::sampler(ctx, VK_FILTER_LINEAR)?;
         let bindings = [0, 1].map(|binding| VkDescriptorSetLayoutBinding {
@@ -498,6 +512,7 @@ impl Composer {
                 Output::Sdr => GRID_FORMAT,
                 Output::Hdr10 => VK_FORMAT_R16G16B16A16_SFLOAT,
             },
+            conversion: conversion.filter(|_| output == Output::Sdr),
             layout,
             _sampler: sampler,
             pipelines: [[[[[VK_NULL_HANDLE; FILTER_SLOTS]; 2]; 2]; 2]; 2],
@@ -531,11 +546,13 @@ impl Composer {
         &self,
         vertex: VkShaderModule,
         (space, over, srgb, filter): (Space, bool, bool, Filter),
-        format: VkFormat,
+        (onto, format): (usize, VkFormat),
         grade: Option<[u32; 7]>,
     ) -> Result<VkPipeline, VkError> {
         let white = super::hdr_settings::settings().ui_white;
         let [r, g, b, highlights, saturation, vibrance, contrast] = grade.unwrap_or([0; 7]);
+        let conversion = self.conversion.filter(|_| onto == 0);
+        let [m00, m01, m02, m10, m11, m12, m20, m21, m22] = conversion.map_or([0; 9], |c| c.constants());
         let constants = [
             srgb as u32,
             over as u32,
@@ -546,6 +563,8 @@ impl Composer {
             (100.0 / white).to_bits(),
             grade.is_some() as u32,
             r, g, b, highlights, saturation, vibrance, contrast,
+            conversion.is_some() as u32,
+            m00, m01, m02, m10, m11, m12, m20, m21, m22,
         ];
         self.pipeline(vertex, &filter.shader(), constants, over && filter != Filter::Stack, format)
     }
@@ -560,10 +579,10 @@ impl Composer {
                     for &srgb in views {
                         for (i, filter) in plane_filters(self.output == Output::Hdr10).enumerate() {
                             self.pipelines[at][usize::from(over)][space as usize][usize::from(srgb)][i] =
-                                self.plane_pipeline(vertex, (space, over, srgb, filter), format, None)?;
+                                self.plane_pipeline(vertex, (space, over, srgb, filter), (at, format), None)?;
                             if !over && grade.is_some() {
                                 self.graded[at][space as usize][usize::from(srgb)][i] =
-                                    self.plane_pipeline(vertex, (space, over, srgb, filter), format, grade)?;
+                                    self.plane_pipeline(vertex, (space, over, srgb, filter), (at, format), grade)?;
                             }
                         }
                     }
@@ -577,14 +596,14 @@ impl Composer {
     fn build_hdr10(&mut self, vertex: VkShaderModule, grade: Option<[u32; 7]>) -> Result<(), VkError> {
         self.build_planes(vertex, &[(1, self.grid_format)], grade)?;
         self.pipelines[0][0][0][0][0] = self.plane_pipeline(
-            vertex, (Space::Srgb, false, false, Filter::Bilinear), self.format, None,
+            vertex, (Space::Srgb, false, false, Filter::Bilinear), (0, self.format), None,
         )?;
         self.unchanged = self.pipeline(vertex, &builtin!("unchanged"), [], false, self.format)?;
         if STACK_HDR.on() && self.ctx.properties.vendor_id == pengvin_core::gpu::NVIDIA {
             for correction in std::iter::once(None).chain(grade.map(Some)) {
                 for srgb in [false, true] {
                     let settings = (Space::Srgb, true, srgb, Filter::Stack);
-                    let pipeline = self.plane_pipeline(vertex, settings, self.format, correction);
+                    let pipeline = self.plane_pipeline(vertex, settings, (0, self.format), correction);
                     self.stacked[usize::from(correction.is_some())][usize::from(srgb)] = match pipeline {
                         Ok(pipeline) => pipeline,
                         Err(why) => {

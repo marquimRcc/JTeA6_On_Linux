@@ -474,6 +474,7 @@ fn setting_rule(key: &str) -> Option<Rule> {
         | "display.fullscreen"
         | "display.vsync"
         | "display.refresh_slots"
+        | "display.output_colour"
         | "display.xefg_async"
         | "display.frame_catch_up"
         | "display.frame_generation_guard"

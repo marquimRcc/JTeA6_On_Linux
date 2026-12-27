@@ -252,6 +252,9 @@ pengvin_core::section! {
         #[title = "Refresh-Slot Pacing"]
         #[help = "Spaces generated frames across display refreshes."]
         pub refresh_slots: bool = false,
+        #[title = "Match Display Color Profile"]
+        #[help = "Experimental. Converts the SDR picture to the display's color profile, so KDE can show it directly. Wayland only."]
+        pub output_colour: bool = false,
         #[title = "Frame Rate Limit"]
         #[help = "Caps gameplay FPS while pause, map and settings menus use the display refresh rate."]
         pub frame_interval: Interval = Interval::Ms(10.0),
@@ -2869,6 +2872,7 @@ fn gpu_settings(
         shader_cache_bytes: s.run.shader_cache.mib().saturating_mul(1 << 20),
         splash: s.title.splash,
         vsync: s.display.vsync,
+        output_colour: s.display.output_colour,
         refresh_slots: s.display.refresh_slots,
         xefg_async: s.display.xefg_async,
         frame_catch_up: s.display.frame_catch_up,

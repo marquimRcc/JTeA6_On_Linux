@@ -48,6 +48,9 @@ pub struct Settings {
     pub shader_cache_bytes: u64,
     pub splash: bool,
     pub vsync: bool,
+    /// `display.output_colour`: the SDR picture is converted to its output's colour and declared as such
+    /// ([`crate::vk::output_colour`]).
+    pub output_colour: bool,
     /// `display.refresh_slots` at launch: frame generation presents one frame per refresh, mid-slot, VRR or not (the
     /// menu switches it live, [`crate::vk::dlssg::set_refresh_slots`]).
     pub refresh_slots: bool,
@@ -372,6 +375,7 @@ impl Settings {
             shader_cache_bytes: 16 << 30,
             splash: false,
             vsync: false,
+            output_colour: false,
             refresh_slots: false,
             xefg_async: true,
             frame_catch_up: true,

@@ -274,6 +274,16 @@ pub fn display_luminances() -> Result<Vec<(crate::wayland::Luminance, String)>, 
     }
 }
 
+/// The colour of the output `window` is on, to declare it with. Wayland only.
+pub fn output_colour(window: NativeWindow) -> Result<crate::wayland::OutputColour, String> {
+    match (display()?, window) {
+        (DisplayServer::Wayland(d), NativeWindow::Wayland { surface, .. }) => {
+            crate::wayland::OutputColour::open(d, surface)
+        }
+        _ => Err("the window is not a Wayland one".into()),
+    }
+}
+
 pub fn screen_size() -> Option<(u32, u32)> {
     let (w, h) = display().ok()?.screen_size()?;
     (w > 0 && h > 0).then_some((u32::from(w), u32::from(h)))

@@ -12,6 +12,7 @@ use super::context::VkContext;
 use super::ffi::*;
 use super::hdr_surface::hdr10_format;
 use super::in_order::{self, Lead};
+use super::output_colour::{Asked, Conversion, Declared};
 use crate::vk::image::NativeImage;
 use pengvin_win32::window::NativeWindow;
 
@@ -525,6 +526,9 @@ pub struct SwapchainPresenter {
     active: Option<Active>,
     neural_build: super::dlssnr::Build,
     format: VkSurfaceFormatKHR,
+    /// `display.output_colour`, only where it is on, and what the composer converts the picture with now.
+    declared: Option<Declared>,
+    conversion: Option<Conversion>,
     composite_alpha: VkFlags,
     extent: VkExtent2D,
     present_mode: u32,
@@ -603,6 +607,8 @@ impl SwapchainPresenter {
         let frames = cmds.into_iter().map(|cmd| FrameSlot::new(ctx, cmd)).collect::<Result<_, _>>()?;
         let mut presenter = Self {
             ctx,
+            declared: Declared::asked(window),
+            conversion: None,
             surface,
             active: None,
             neural_build: Default::default(),
@@ -823,7 +829,15 @@ impl SwapchainPresenter {
 
         let stands = super::framegen::stands();
         let formats = surface_formats(self.ctx, self.surface.handle)?;
-        let chosen_format = if self.output == Output::Hdr10 {
+        let (wayland, taken) = (self.surface.wayland, unconverted(self.ctx, stands));
+        let declared = self.declared.as_mut().and_then(|declared| {
+            let gamescope = std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+            declared.decide(Asked { output: self.output, wayland, gamescope, formats: &formats, taken })
+        });
+        let conversion = declared.map(|(_, conversion)| conversion);
+        let chosen_format = if let Some((format, _)) = declared {
+            format
+        } else if self.output == Output::Hdr10 {
             hdr10_format(&formats).ok_or_else(|| {
                 VkError::Unsupported(
                     "the title's window does not offer a packed HDR10 surface format".into(),
@@ -896,8 +910,8 @@ impl SwapchainPresenter {
 
         let format_changed = self.format.format != chosen_format.format
             || self.format.colorSpace != chosen_format.colorSpace;
-        let next_composer = (format_changed || self.active.is_none())
-            .then(|| Composer::new(self.ctx, chosen_format.format, self.output)).transpose()?;
+        let next_composer = (format_changed || conversion != self.conversion || self.active.is_none())
+            .then(|| Composer::converting(self.ctx, chosen_format.format, self.output, conversion)).transpose()?;
         // Use the same decision for image sharing and the pacing thread's queue.
         let prefer_dedicated = self.dlssg.as_ref().is_some_and(|g| g.prefers_dedicated_present());
         let supported_present_family = (prefer_dedicated && !stands)
@@ -973,7 +987,16 @@ impl SwapchainPresenter {
             }
             None => (None, next_composer.expect("first swapchain")),
         };
+        // Before the driver may ask for a colour surface of its own, and before the first picture not converted.
+        if conversion.is_none() && let Some(declared) = &mut self.declared {
+            declared.withdraw();
+        }
         let chain = Chain::replace(self.ctx, old, ci, timing_surface.is_ok(), stands.then_some(pace_amd), format_changed)?;
+        // The old swapchain, and any colour surface the driver held for it, is gone. On an error nothing is presented
+        // on this chain, and the next one is made without the conversion.
+        if conversion.is_some() && let Some(declared) = &mut self.declared {
+            declared.declare().map_err(|why| VkError::Unsupported(format!("the output's colour was not declared: {why}")))?;
+        }
         if latency.is_some() {
             super::reflex::swapchain(chain.raw);
         }
@@ -1050,6 +1073,7 @@ impl SwapchainPresenter {
             acquire_needs_wait: false,
         });
         self.format = chosen_format;
+        self.conversion = conversion;
         self.composite_alpha = composite_alpha;
         self.extent = extent;
         self.present_mode = present_mode;
@@ -1369,6 +1393,16 @@ impl SwapchainPresenter {
         if self.amd().is_some() != super::framegen::stands() {
             self.needs_recreate = true;
         }
+        if self.declared.as_ref().is_some_and(|d| d.retaken(unconverted(self.ctx, super::framegen::stands()))) {
+            self.needs_recreate = true;
+        }
+        if !self.needs_recreate
+            && self.declared.as_mut().is_some_and(Declared::due)
+            && self.compositor_answers()
+            && self.declared.as_mut().is_some_and(Declared::remakes)
+        {
+            self.needs_recreate = true;
+        }
         self.drop_dlssg_given_up()?;
         let slot = self.frame_index;
         if let Some(leading) = lead.as_deref_mut() {
@@ -1518,7 +1552,8 @@ impl SwapchainPresenter {
         let swapchain = chain.raw;
         let image = &active.images[image_index as usize];
         let generated_images = &self.held[1..];
-        let sdr_output = self.format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+        let sdr_output =
+            matches!(self.format.colorSpace, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR | VK_COLOR_SPACE_PASS_THROUGH_EXT);
         let presenting = chain.amd.as_mut().map(|fg| fg.configure(swapchain));
         self.layers.prepare(self.ctx, cmd, slot, self.extent, frame);
         let title_has_ui = planes.len() == 2;
@@ -1599,6 +1634,7 @@ impl SwapchainPresenter {
                 extent: self.extent,
                 format: self.format.format,
                 pq: hdr10,
+                conversion: self.conversion,
                 shown: if chain.amd.is_some() {
                     Some(pengvin_win32::vk_thunk::dll_presents())
                 } else {
@@ -2126,6 +2162,17 @@ impl Drop for SwapchainPresenter {
         self.mod_overlay.destroy();
         self.controls.destroy();
         self.layers.destroy();
+    }
+}
+
+/// What works on the swapchain's images and was not made for a picture in its output's colour (`display.output_colour`).
+fn unconverted(ctx: &VkContext, stands: bool) -> Option<&'static str> {
+    if stands {
+        Some("AMD's frame generation swapchain presents")
+    } else if ctx.extensions.dlssnr && super::dlssnr::enabled() {
+        Some("neural rendering is on")
+    } else {
+        None
     }
 }
 

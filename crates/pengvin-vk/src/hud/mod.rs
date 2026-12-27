@@ -32,6 +32,7 @@ pub use pengvin_core::hud::Corner;
 use pengvin_core::hud::Level;
 use pengvin_mod::overlay::Overlay;
 
+use crate::vk::output_colour::Conversion;
 use crate::vk::context::{VkBufferAlloc, VkContext};
 use crate::vk::compose::Plane;
 use crate::vk::ffi::*;
@@ -183,12 +184,12 @@ pub(crate) struct SampledPanel {
     pub(crate) placement: [f32; 4],
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Encoding(VkFormat, Option<u32>);
+#[derive(Clone, Copy, PartialEq)]
+struct Encoding(VkFormat, Option<u32>, Option<Conversion>);
 
 impl Encoding {
     fn encoder(self) -> Option<impl Fn([u8; 3]) -> u32 + Copy> {
-        encode::encoder(self.0, self.1.map(f32::from_bits))
+        encode::encoder(self.0, self.1.map(f32::from_bits), self.2)
     }
 }
 
@@ -469,6 +470,8 @@ pub(crate) struct Picture {
     pub format: VkFormat,
     /// The image is HDR10 (ST 2084).
     pub pq: bool,
+    /// The image is in its output's colour (`display.output_colour`), and so is what is copied onto it.
+    pub conversion: Option<Conversion>,
     /// With frame generation, the running count of frames it has shown.
     pub shown: Option<u64>,
     /// With our frame generation, the running count of frames made, real and generated.
@@ -481,7 +484,7 @@ impl Picture {
     }
 
     fn encoding(&self) -> Encoding {
-        Encoding(self.format, self.pq.then(|| crate::vk::hdr_settings::settings().ui_white.to_bits()))
+        Encoding(self.format, self.pq.then(|| crate::vk::hdr_settings::settings().ui_white.to_bits()), self.conversion)
     }
 
     fn request(&self, level: Level) -> Request {

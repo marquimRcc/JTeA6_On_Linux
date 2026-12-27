@@ -9558,6 +9558,14 @@ msgid "Spaces generated frames across display refreshes."
 msgstr ""
 
 #: apps/pengvin/src/settings.rs
+msgid "Match Display Color Profile"
+msgstr ""
+
+#: apps/pengvin/src/settings.rs
+msgid "Experimental. Converts the SDR picture to the display's color profile, so KDE can show it directly. Wayland only."
+msgstr ""
+
+#: apps/pengvin/src/settings.rs
 msgid "Frame Rate Limit"
 msgstr ""
 

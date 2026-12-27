@@ -43,6 +43,7 @@ pub mod planes;
 pub mod probe;
 #[cfg(feature = "frame-work")]
 pub mod recorded;
+pub(crate) mod output_colour;
 pub mod provider;
 pub mod reflex;
 pub mod sent;

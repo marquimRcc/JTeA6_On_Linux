@@ -869,10 +869,13 @@ impl VkContext {
         let hdr_requested = crate::settings::settings().hdr.on;
         let hdr10_colorspace =
             hdr_requested && avail_inst_exts.contains_key("VK_EXT_swapchain_colorspace");
+        // `display.output_colour` presents on its pass-through colour space.
+        let pass_through = crate::settings::settings().output_colour
+            && avail_inst_exts.contains_key("VK_EXT_swapchain_colorspace");
         if has_surface {
             enabled_inst_exts.push(c"VK_KHR_surface".as_ptr());
         }
-        if hdr10_colorspace {
+        if hdr10_colorspace || pass_through {
             enabled_inst_exts.push(c"VK_EXT_swapchain_colorspace".as_ptr());
         }
         if has_surface && avail_inst_exts.contains_key("VK_KHR_xcb_surface") {

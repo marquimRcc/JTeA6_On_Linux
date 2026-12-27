@@ -89,6 +89,7 @@ rows! {
             "display.frame_interval" Both Live,
             "display.menu_frame_rate" Both Live,
             "display.vsync" Both Live,
+            "display.output_colour" Hidden NextLaunch,
             "display.frame_start" Both Live,
             "display.frame_warp" Both NextLaunch,
             "display.frame_latency" Both NextLaunch,

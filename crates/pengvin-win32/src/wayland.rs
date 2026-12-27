@@ -49,7 +49,7 @@ use crate::x11::Pointer;
 mod answer;
 mod color;
 pub use answer::Question;
-pub use color::Luminance;
+pub use color::{Description, GAMMA22, Luminance, OutputColour};
 
 type WlDisplay = c_void;
 type WlEventQueue = c_void;

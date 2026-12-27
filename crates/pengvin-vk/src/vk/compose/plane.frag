@@ -24,6 +24,17 @@ layout(constant_id = 11) const float highlights = 0.0;
 layout(constant_id = 12) const float saturation = 1.0;
 layout(constant_id = 13) const float vibrance = 0.0;
 layout(constant_id = 14) const float contrast = 1.0;
+// `display.output_colour`: BT.709 light to light of the output's primaries, row by row.
+layout(constant_id = 15) const bool converted = false;
+layout(constant_id = 16) const float m00 = 1.0;
+layout(constant_id = 17) const float m01 = 0.0;
+layout(constant_id = 18) const float m02 = 0.0;
+layout(constant_id = 19) const float m10 = 0.0;
+layout(constant_id = 20) const float m11 = 1.0;
+layout(constant_id = 21) const float m12 = 0.0;
+layout(constant_id = 22) const float m20 = 0.0;
+layout(constant_id = 23) const float m21 = 0.0;
+layout(constant_id = 24) const float m22 = 1.0;
 
 // BT.2020 light in units of 100 nits as BT.709 light relative to the UI white.
 vec3 to_rec709(vec3 v) {
@@ -63,12 +74,25 @@ vec3 correct_hdr(vec3 light) {
     return to_hdr(decode(correct(v / scale)) * scale);
 }
 
+// The compositor's own conversion of a window that declares no colour: a pure 2.2 gamma, not the sRGB curve. Scaling
+// its input scales its result alike, so a premultiplied colour goes through it as it is.
+vec3 to_output(vec3 v) {
+    vec3 light = pow(max(v, vec3(0)), vec3(2.2));
+    light = vec3(
+        dot(vec3(m00, m01, m02), light),
+        dot(vec3(m10, m11, m12), light),
+        dot(vec3(m20, m21, m22), light)
+    );
+    return pow(clamp(light, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+
 vec4 keyed(vec3 shown, vec3 original, float alpha) {
     vec3 rgb = sdr_output ? original : encode(to_sdr(original));
     vec3 apart = abs(rgb - pc.key.rgb);
     float distance = max(max(apart.r, apart.g), apart.b);
     float tolerance = pc.key.a;
     float keep = tolerance > 0.0 ? clamp((distance - tolerance) / tolerance, 0.0, 1.0) : 1.0;
+    if (converted) shown = to_output(shown);
     if (over && pq_input) shown *= alpha;
     return vec4(shown, alpha) * keep;
 }

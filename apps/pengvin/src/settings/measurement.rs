@@ -207,6 +207,7 @@ impl Settings {
                 );
             let inherited = inherited
                 && !(entry.key == "display.frame_warp" && !settings.display.frame_warp)
+                && !(entry.key == "display.output_colour" && !settings.display.output_colour)
                 && !(entry.key == "display.fsr_motion" && settings.display.fsr_motion == FsrMotion::Off)
                 && !(entry.key == "display.frame_generation_guard" && !settings.display.frame_generation_guard)
                 && !(entry.key == "display.xefg_async" && settings.display.xefg_async)
