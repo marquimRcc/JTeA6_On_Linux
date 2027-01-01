@@ -24,7 +24,9 @@ struct VkMemoryCompressedImagesPENGVIN {
 }
 
 const PAGE: u64 = 64 << 10;
-const BLOCK: u64 = 128 << 20;
+/// Backing-block granularity. At 128 MiB the occupied union (about 688 MiB at 1440p) always
+/// needs a sixth block (768 MiB held); at 64 MiB the same union fits in 704 MiB held.
+const BLOCK: u64 = 64 << 20;
 const SMALL_CARD: u64 = 11 << 30;
 const SMALL_CARD_NVK: u64 = 13 << 30;
 const CARD_AT_4K: u64 = 20 << 30;
@@ -276,7 +278,23 @@ pub fn plan(ctx: &'static VkContext, mut wanted: Vec<Wanted>) {
     let hold: u64 = state.blocks.iter().map(|block| block.size).sum();
     drop(state);
     drop(gone);
-    tracing::info!(targets, planned, asked_mb = asked >> 20, hold_mb = hold >> 20, "render targets: laid over each other where the title does");
+    let held = held();
+    tracing::info!(targets, planned, asked_mb = asked >> 20, hold_mb = hold >> 20, occupied_mb = held.occupied >> 20, unclaimed_mb = held.unclaimed >> 20, block_occupied_mb = ?block_occupied_mb(), "render targets: laid over each other where the title does");
+}
+
+/// The occupied union of each block, in MiB, for the plan log.
+fn block_occupied_mb() -> Vec<u64> {
+    state().blocks.iter().map(|block| {
+        let mut spans: Vec<(u64, u64)> = block.placed.iter().filter(|p| !p.waits).map(|p| (p.from, p.to)).collect();
+        spans.sort_unstable();
+        let mut occupied = 0u64;
+        let mut end = 0u64;
+        for (from, to) in spans {
+            occupied += to.saturating_sub(end.max(from));
+            end = end.max(to);
+        }
+        (occupied + (1 << 19)) >> 20
+    }).collect()
 }
 
 pub(super) fn place(ctx: &'static VkContext, one: Wanted) -> Option<Share> {
@@ -296,13 +314,22 @@ pub(super) fn place(ctx: &'static VkContext, one: Wanted) -> Option<Share> {
     found.map(|(memory, offset, id)| Share { memory, offset, id })
 }
 
+/// Among the blocks a target fits in, the one leaving the least tail waste; ties go to the
+/// earliest block.
+fn best_fit(size: u64, choices: impl Iterator<Item = (usize, u64, u64)>) -> Option<(usize, u64)> {
+    choices
+        .map(|(index, block_size, at)| (block_size.saturating_sub(at.saturating_add(size)), index, at))
+        .min()
+        .map(|(_, index, at)| (index, at))
+}
+
 fn fit(ctx: &'static VkContext, state: &mut State, one: Wanted, waits: bool) -> Option<(VkDeviceMemory, u64, u64)> {
     let kind = ctx.find_memory_type(one.needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)?;
     let (size, align) = (one.size(), one.needs.alignment.max(PAGE));
     let blocks = &mut state.blocks;
-    let found = blocks.iter().enumerate().filter(|(_, block)| block.kind == kind && block.size >= size).find_map(|(index, block)| {
-        lowest(size, align, block.size, &block.placed, |p| one.member.may_overlap(size, &p.member, p.to - p.from)).map(|at| (index, at))
-    });
+    let found = best_fit(size, blocks.iter().enumerate().filter(|(_, block)| block.kind == kind && block.size >= size).filter_map(|(index, block)| {
+        lowest(size, align, block.size, &block.placed, |p| one.member.may_overlap(size, &p.member, p.to - p.from)).map(|at| (index, block.size, at))
+    }));
     let (index, offset) = match found {
         Some(found) => found,
         None => {
@@ -345,4 +372,51 @@ fn allocate(ctx: &'static VkContext, bytes: u64, kind: u32) -> Option<VkDeviceMe
     crate::footprint::site(crate::footprint::Site::ImageBlock);
     let made = unsafe { (ctx.dev.allocate_memory)(ctx.device, &info, std::ptr::null(), &mut memory) };
     (made == VK_SUCCESS).then_some(memory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn placed(from: u64, to: u64) -> Placed {
+        Placed {
+            va: 0,
+            id: 0,
+            from,
+            to,
+            member: Arc::new(Member::new(Vec::new(), to - from, 0)),
+            planned: 0,
+            waits: false,
+        }
+    }
+
+    #[test]
+    fn backing_blocks_are_a_64_mib_granularity() {
+        assert_eq!(BLOCK, 64 << 20);
+        // The 1440p occupied union (687.81 MiB) needs eleven 64 MiB blocks, not six 128 MiB ones.
+        assert_eq!(688u64.div_ceil(BLOCK >> 20) * (BLOCK >> 20), 704);
+    }
+
+    #[test]
+    fn best_fit_picks_the_least_tail_waste() {
+        let mib = 1 << 20;
+        // Block 0 leaves 60 MiB of tail, block 1 leaves 4 MiB: block 1 wins though it is later.
+        assert_eq!(best_fit(16 * mib, [(0, 128 * mib, 52 * mib), (1, 64 * mib, 44 * mib)].into_iter()), Some((1, 44 * mib)));
+        // An exact fit beats everything, and ties go to the earliest block.
+        assert_eq!(best_fit(16 * mib, [(0, 64 * mib, 0), (1, 64 * mib, 48 * mib)].into_iter()), Some((1, 48 * mib)));
+        assert_eq!(best_fit(16 * mib, [(2, 64 * mib, 8 * mib), (0, 64 * mib, 8 * mib)].into_iter()), Some((0, 8 * mib)));
+        assert_eq!(best_fit(16 * mib, std::iter::empty()), None);
+    }
+
+    #[test]
+    fn lowest_packs_after_a_span_that_cannot_overlap() {
+        let mib = 1 << 20;
+        let room = 64 * mib;
+        let placed = [placed(0, 32 * mib)];
+        assert_eq!(lowest(16 * mib, PAGE, room, &placed, |_| 0), Some(32 * mib));
+        // Fully overlapping the span leaves the start free.
+        assert_eq!(lowest(16 * mib, PAGE, room, &placed, |_| 32 * mib), Some(0));
+        // A request that does not fit the room has no place.
+        assert_eq!(lowest(48 * mib, PAGE, room, &placed, |_| 0), None);
+    }
 }
