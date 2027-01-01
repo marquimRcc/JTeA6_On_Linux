@@ -2541,6 +2541,9 @@ struct Streamed {
 fn streamed_submitted(streamed: Streamed) {
     if let Some(recorded) = streamed.recorded {
         let (sent, shows) = crate::d3d12x::streamed::submitted(recorded);
+        if !sent.textures().is_empty() {
+            retire_at(streamed.lane, streamed.value, OnCard(sent.textures().to_vec()));
+        }
         retire_submitted(sent);
         if shows.is_empty() {
             return;
@@ -2553,6 +2556,15 @@ fn streamed_submitted(streamed: Streamed) {
 
 fn sent_lanes() -> [u64; LANES] {
     std::array::from_fn(|k| LAST[k].load(Ordering::Acquire))
+}
+
+/// Tells the textures a prologue wrote once the card has run it.
+struct OnCard(Vec<std::sync::Arc<crate::d3d12x::host_textures::HostTexture>>);
+
+impl Drop for OnCard {
+    fn drop(&mut self) {
+        self.0.iter().for_each(|texture| texture.came_on_card());
+    }
 }
 
 struct ShowsAtPoint {

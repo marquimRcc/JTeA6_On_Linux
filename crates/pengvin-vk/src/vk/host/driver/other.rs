@@ -26,6 +26,7 @@ pub(in crate::vk::host) const RULES: DriverRules = DriverRules {
     },
     imports_title_memory: false,
     compute_queues: [MAX_FAMILY_QUEUES; 2],
+    title_compute_queues: usize::MAX,
     probes_f32_flush: false,
     neural_reconstruction: false,
     copies_into_ram: false,

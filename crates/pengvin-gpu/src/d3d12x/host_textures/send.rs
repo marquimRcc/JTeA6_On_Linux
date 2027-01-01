@@ -98,6 +98,12 @@ pub struct Sent {
     _images: Vec<Arc<NativeImage>>,
 }
 
+impl Sent {
+    pub(crate) fn textures(&self) -> &[Arc<HostTexture>] {
+        &self._textures
+    }
+}
+
 impl Drop for Sent {
     fn drop(&mut self) {
         for Written { texture, views } in self.written.drain(..) {

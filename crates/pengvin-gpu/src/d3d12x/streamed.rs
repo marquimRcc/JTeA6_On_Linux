@@ -336,10 +336,43 @@ pub fn stage_fold(stage: u8, ns: u64) {
     }
 }
 
-pub fn landed(into: Destination, ok: bool) {
+/// A streamed texture whose data has landed, on its way to the card.
+pub struct Coming {
+    texture: Arc<HostTexture>,
+    first: bool,
+}
+
+impl Coming {
+    /// Whether its handle shows nothing yet. Where it shows something, that stays until this one takes over.
+    pub fn first(&self) -> bool {
+        self.first
+    }
+
+    /// Whether its handle shows it: lists handed over from now on come after the submission that writes it.
+    pub fn shown(&self) -> bool {
+        self.texture.shown() == crate::d3d12x::host_textures::Shown::Made
+    }
+
+    /// [`Self::shown`], and the card has run that submission.
+    pub fn in_place(&self) -> bool {
+        self.texture.in_place()
+    }
+}
+
+pub fn landed(into: Destination, ok: bool) -> Option<Coming> {
     match front() {
         Some(f) => f.landed(into, ok),
-        None => debug_assert!(!matches!(into, Destination::Buffer(_))),
+        None => {
+            debug_assert!(!matches!(into, Destination::Buffer(_)));
+            None
+        }
+    }
+}
+
+/// Sends landed textures to the card where no submission of the title's has taken them along.
+pub fn send_waiting() {
+    if queued() {
+        let _ = crate::d3d12x::sync::send_streamed_now();
     }
 }
 
@@ -1525,10 +1558,13 @@ impl Front {
         self.model.made(handle, change, ok);
     }
 
-    fn landed(&self, into: Destination, ok: bool) {
-        let Some(landed) = self.model.landed(into, ok) else {
-            return;
-        };
+    fn landed(&self, into: Destination, ok: bool) -> Option<Coming> {
+        let landed = self.model.landed(into, ok)?;
+        let coming = landed
+            .texture
+            .image()
+            .is_some()
+            .then(|| Coming { texture: landed.texture.clone(), first: !self.views.showing(landed.handle) });
         let layout = self.details(landed.handle, |s| (s.layout.clone(), s.shift, s.kept.tracked));
         let run_end = landed.run_end;
         match layout {
@@ -1553,6 +1589,7 @@ impl Front {
                 t.elapsed().as_nanos() as u64,
             );
         }
+        coming
     }
 
     fn publish_view(&self, view: &HandleView, at: u64) -> Option<[u32; 8]> {

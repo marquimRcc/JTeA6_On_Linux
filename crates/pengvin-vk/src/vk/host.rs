@@ -1301,6 +1301,7 @@ pub struct Host {
     pub texture_sweep: Option<TextureSweepPolicy>,
     pub pool: PoolPolicy,
     pub keeps_written_buffers: bool,
+    title_compute_queues: usize,
     pub sparse_images: bool,
     pub provider: ProviderFacts,
     unified: Option<UmFeatures>,
@@ -1444,6 +1445,7 @@ impl Host {
             texture_sweep: TextureSweepPolicy::for_host(mip_offsets || supports_images_by_level(unified)),
             pool,
             keeps_written_buffers: driver::rules(ctx.driver_id).keeps_written_buffers,
+            title_compute_queues: driver::rules(ctx.driver_id).title_compute_queues,
             sparse_images: ctx.sparse_images,
             provider,
             unified,
@@ -1538,7 +1540,7 @@ impl Host {
     }
 
     pub fn title_compute_lanes(&self) -> usize {
-        if self.waits_by_label() { 1 } else { usize::MAX }
+        if self.waits_by_label() { 1 } else { self.title_compute_queues }
     }
 
     pub fn waits_by_label(&self) -> bool {
@@ -1855,6 +1857,7 @@ mod tests {
             texture_sweep: TextureSweepPolicy::for_host(supports_images_by_level(facts.unified)),
             pool: PoolPolicy::resolve(facts.unified.is_some(), facts.driver, &[], &[]),
             keeps_written_buffers: driver::rules(facts.driver).keeps_written_buffers,
+            title_compute_queues: driver::rules(facts.driver).title_compute_queues,
             sparse_images: false,
             provider: ProviderFacts::resolve(facts.unified, title_memory),
             unified: facts.unified,

@@ -103,6 +103,7 @@ pub struct HostTexture {
     id: u64,
     born: u64,
     inited: AtomicBool,
+    on_card: AtomicBool,
     shown: AtomicU8,
     unwritten: AtomicU8,
     ready: Mutex<Ready>,
@@ -208,6 +209,7 @@ impl HostTextures {
             id,
             born: id,
             inited: AtomicBool::new(false),
+            on_card: AtomicBool::new(false),
             shown: AtomicU8::new(Shown::No as u8),
             unwritten: AtomicU8::new(WRITTEN),
             ready: Mutex::new(Ready::default()),
@@ -232,6 +234,7 @@ impl HostTextures {
             id: self.ids.fetch_add(1, Relaxed),
             born: from.born,
             inited: AtomicBool::new(false),
+            on_card: AtomicBool::new(false),
             shown: AtomicU8::new(Shown::No as u8),
             unwritten: AtomicU8::new(WRITTEN),
             ready: Mutex::new(Ready::default()),
@@ -460,6 +463,16 @@ impl HostTexture {
             2 => Shown::Submitted,
             _ => Shown::Made,
         }
+    }
+
+    /// The card has run a submission that writes it.
+    pub(crate) fn came_on_card(&self) {
+        self.on_card.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Its handle shows it, and its data is on the card.
+    pub(crate) fn in_place(&self) -> bool {
+        self.shown() == Shown::Made && self.on_card.load(Acquire)
     }
 
     pub(crate) fn take_init(&self) -> bool {

@@ -65,7 +65,10 @@ pub(in crate::vk::host) const RULES: DriverRules = DriverRules {
     imports_title_memory: true,
     // Many channel groups were proved costly on NVIDIA's GSP firmware (#755 U70, the plan
     // `kowalski` made); one for compute saves about 2 ms a frame where memory is shared.
-    compute_queues: [0, 1],
+    // A second one takes streamed textures to the card beside the title's lists: behind them
+    // each stood 25 to 30 ms.
+    compute_queues: [0, 2],
+    title_compute_queues: 1,
     probes_f32_flush: true,
     neural_reconstruction: false,
     copies_into_ram: false,

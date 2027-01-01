@@ -47,6 +47,8 @@ pub(super) struct DriverRules {
     pub imports_title_memory: bool,
     /// The most queues to take from a compute-only family while the title's memory is copied to the card, then while it is shared.
     pub compute_queues: [u32; 2],
+    /// The most of them that run the title's lists. The others are for work beside those.
+    pub title_compute_queues: usize,
     /// Measure whether 32-bit denormals are flushed when the driver reports neither mode.
     pub probes_f32_flush: bool,
     /// The driver can run the neural reconstruction network (the card still has to qualify).

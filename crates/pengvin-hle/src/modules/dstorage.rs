@@ -44,6 +44,7 @@ mod ahead;
 mod archives;
 mod blocks;
 mod disk;
+mod holds;
 mod landings;
 mod paint;
 mod store;
@@ -621,6 +622,8 @@ struct Lane {
     reads: VecDeque<(u64, Read)>,
     statuses: VecDeque<(u64, Status)>,
     running: BTreeSet<u64>,
+    /// Done, but not told: their textures are on the way to the card (`holds`).
+    held: BTreeSet<u64>,
     parked: usize,
     limited_frame: Option<u64>,
     failures: BTreeMap<u64, HRESULT>,
@@ -921,11 +924,14 @@ fn work(scheduler: &'static Scheduler, index: usize) {
             hold.stamp_run_end();
         }
         // Before the status entry is written: a title that sees the status finds the buffer's consumer told.
+        let mut coming = None;
         if matches!(read.into, Destination::Buffer(_)) {
-            streamed::landed(std::mem::replace(&mut read.into, Destination::Title), result.is_ok());
+            coming = streamed::landed(std::mem::replace(&mut read.into, Destination::Title), result.is_ok()).filter(streamed::Coming::first);
         }
         lanes = scheduler.lock();
-        if lanes.finish(&job, result) {
+        // The scheduler lock prevents the worker from telling this lane before finish records the hold.
+        let held = coming.is_some_and(|texture| holds::add(scheduler, job.lane, job.seq, texture));
+        if lanes.finish(&job, result, held) {
             scheduler.finished.notify_all();
         }
         if lanes.resume(simulating()) {
@@ -1122,7 +1128,7 @@ impl Lanes {
         }
     }
 
-    fn finish(&mut self, job: &Job, result: Result<(), HRESULT>) -> bool {
+    fn finish(&mut self, job: &Job, result: Result<(), HRESULT>, held: bool) -> bool {
         self.release_decoder(job);
         if let Some(i) = self.writes.iter().position(|(seq, _)| *seq == job.seq) {
             self.writes.swap_remove(i);
@@ -1134,9 +1140,22 @@ impl Lanes {
             lane.parked -= 1;
         }
         lane.running.remove(&job.seq);
+        if held {
+            lane.held.insert(job.seq);
+        }
         if let Err(hr) = result {
             lane.failures.insert(job.seq, hr);
         }
+        lane.flush();
+        std::mem::take(&mut lane.waiting)
+    }
+
+    /// Ends a hold. Says whether someone waits for the lane.
+    fn told(&mut self, id: u64, seq: u64) -> bool {
+        let Some(lane) = self.lanes.get_mut(&id) else {
+            return false;
+        };
+        lane.held.remove(&seq);
         lane.flush();
         std::mem::take(&mut lane.waiting)
     }
@@ -1190,6 +1209,7 @@ impl Lane {
             reads: VecDeque::new(),
             statuses: VecDeque::new(),
             running: BTreeSet::new(),
+            held: BTreeSet::new(),
             parked: 0,
             limited_frame: None,
             failures: BTreeMap::new(),
@@ -1232,6 +1252,7 @@ impl Lane {
             if waiting
                 .into_iter()
                 .chain(self.running.first().copied())
+                .chain(self.held.first().copied())
                 .any(|s| s < seq)
             {
                 return;
@@ -2743,12 +2764,32 @@ mod tests {
         }
         l.submit(0);
         let jobs: Vec<Job> = (0..3).map(|_| l.start(None).unwrap()).collect();
-        l.finish(&jobs[2], Ok(()));
-        l.finish(&jobs[0], Ok(()));
+        l.finish(&jobs[2], Ok(()), false);
+        l.finish(&jobs[0], Ok(()), false);
         let results = || (result(array.cast(), 0), result(array.cast(), 1));
         assert_eq!(results(), (E_PENDING, E_PENDING));
-        l.finish(&jobs[1], Err(INVALID_DATA));
+        l.finish(&jobs[1], Err(INVALID_DATA), false);
         assert_eq!(results(), (INVALID_DATA, S_OK));
+    }
+
+    #[test]
+    fn a_status_waits_for_a_held_read() {
+        let mut l = lanes(STAGING);
+        l.lanes.insert(0, Lane::new(0, 64));
+        let array = status_array(1).cast::<Instance<StatusArray>>();
+        add_ref_instance(array);
+        read(&mut l, 0, 0, 16);
+        l.lanes.get_mut(&0).unwrap().unsubmitted.push(Command::Status(Status { array, index: 0 }));
+        // SAFETY: an array we created.
+        let entries = unsafe { &(*array).state.entries };
+        entries[0].store(E_PENDING, Ordering::Release);
+        l.submit(0);
+        let job = l.start(None).unwrap();
+        l.finish(&job, Ok(()), true);
+        assert_eq!(result(array.cast(), 0), E_PENDING);
+        l.told(0, job.seq);
+        assert_eq!(result(array.cast(), 0), S_OK);
+        l.told(1, job.seq);
     }
 
     use std::cell::RefCell;
