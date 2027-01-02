@@ -38,7 +38,7 @@ const uint sceneTable = 8u, modelTable = 9u, uniformTable = 10u, streamsLow = 11
 const uint DRAW = 0x20u, WAS = 0x40u, HEADER = 0x60u, WAS_BONE = 0x80u, NOW = 0xa0u, MESH = 0xc0u,
            VIEW = 0xe0u, NOW_BONE = 0x100u, LISTED = 0x120u, HIDDEN = 0x140u, CAMERA = 0x1a0u;
 
-const float BYTE = uintBitsToFloat(0x3b808081u);
+const float BYTE = 3.921568859e-03;
 
 float byteOf(uint word, int k) {
     precise float v = BYTE * float(bitfieldExtract(word, 8 * k, 8));

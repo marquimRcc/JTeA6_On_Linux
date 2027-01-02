@@ -114,7 +114,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Vo
     vec4 bend;
 };
 
-const float FAR = uintBitsToFloat(0x7f7fffffu);
+const float FAR = 3.402823466e+38;
 
 #define PLANE(slot, s, at) textureLod(sampler2D(planes[slot], samplers[s]), at, 0.0)
 #define VOLUME(slot, s, at, lod) textureLod(sampler3D(volumes[slot], samplers[s]), at, lod)

@@ -94,7 +94,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Su
     layout(offset = 0x220) vec4 cover1;
     layout(offset = 0x230) vec4 cover2;
 };
-const float NATS = uintBitsToFloat(0xbfb8aa3bu);
+const float NATS = -1.442695022e+00;
 const float NOWHERE = -1000.0;
 
 shared uint hits;

@@ -235,9 +235,9 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Pa
     layout(offset = 0x150) float tintB;
 };
 
-const float INV4PI = uintBitsToFloat(0x3da2f983u);
-const float ORDER0 = uintBitsToFloat(0x3f62dfcfu);
-const float NATS = uintBitsToFloat(0xbfb8aa3bu);
+const float INV4PI = 7.957746834e-02;
+const float ORDER0 = 8.862275481e-01;
+const float NATS = -1.442695022e+00;
 const int SLICES = 68;
 const int MAX_STEPS = 10000;
 
@@ -775,7 +775,7 @@ void main() {
                             fog += addFog;
                             total += most;
                             float a = float((look.w >> 3) & 31u), b = float((look.w >> 8) & 31u);
-                            const float unit = uintBitsToFloat(0x3d042108u);
+                            const float unit = 3.225806355e-02;
                             tinted = fma(fma(b * unit, fma(a, -unit, tinted), fma(unit, a, -tinted)), amount, tinted);
                         }
                     }

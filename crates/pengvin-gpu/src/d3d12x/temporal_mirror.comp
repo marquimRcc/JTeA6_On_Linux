@@ -95,7 +95,7 @@ float sat(float v) { return nclamp(v, 0.0, 1.0); }
 float middle(float a, float b, float c) { return nmax(nmin(a, b), nmin(nmax(a, b), c)); }
 
 // Brightness, orange to blue, green to purple; x, y, z of a cell and of every sum below.
-const float RED = uintBitsToFloat(0x3e59999au), GREEN = uintBitsToFloat(0x3f372474u), BLUE = uintBitsToFloat(0x3d93a92au);
+const float RED = 2.125000060e-01, GREEN = 7.153999805e-01, BLUE = 7.209999859e-02;
 
 vec3 squeezed(vec3 color, float scale, float exposure) {
     precise vec3 c = scale * color;

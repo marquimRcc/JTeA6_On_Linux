@@ -37,7 +37,7 @@ const uint sceneTable = 8u, modelTable = 9u, uniformTable = 10u, streamsLow = 11
 const uint DRAW = 0x20u, HEADER = 0x40u, NOW = 0x60u, MESH = 0x80u, VIEW = 0xa0u,
            NOW_BONE = 0xc0u, LISTED = 0xe0u, HIDDEN = 0x100u, PROJECTION = 0x160u, CAMERA = 0x180u;
 
-const float BYTE = uintBitsToFloat(0x3b808081u);
+const float BYTE = 3.921568859e-03;
 
 float byteOf(uint word, int k) {
     precise float v = BYTE * float(bitfieldExtract(word, 8 * k, 8));
@@ -333,7 +333,7 @@ vec3 deform(Group group, uint own, uint vertex, vec3 local, Bone bone, Boughs bo
     precise float which = 255.0 * color.x + 0.5;
     precise vec3 moved = swayed(sway, phase, boughs, saturateToUint(which), local, false);
 
-    const float UNIT24 = uintBitsToFloat(0x33800000u);
+    const float UNIT24 = 5.960464478e-08;
     uvec3 seed = leafNoise(uvec3(floatBitsToUint(UNIT24 * phase.from), floatBitsToUint(color.y)));
     precise vec2 from = UNIT24 * vec2(seed.xy);
     precise vec2 line = vec2(leafNoise(seed).xy) * uintBitsToFloat(0x34000000u) - 1.0;

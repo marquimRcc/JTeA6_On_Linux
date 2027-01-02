@@ -20,7 +20,7 @@ layout(constant_id = 0) const uint clampLinear = 0u;
 #define real3 precise vec3
 
 const uint PASS = 5u;
-const float EPSILON = uintBitsToFloat(0x322bcc77u);
+const float EPSILON = 9.999999939e-09;
 
 float bits(uint x) { return uintBitsToFloat(x); }
 float sat(float x) { return clamp(x, 0.0, 1.0); }

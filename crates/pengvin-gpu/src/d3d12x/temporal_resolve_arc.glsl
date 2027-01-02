@@ -125,6 +125,6 @@ uint toSignedBits(float a) {
 // The card's fract stays below one; a tiny negative input rounds up to it otherwise.
 vec2 frc(vec2 x) {
     vec2 f = fract(x);
-    const float below = uintBitsToFloat(0x3f7fffffu);
+    const float below = 9.999999404e-01;
     return mix(f, vec2(below), greaterThan(f, vec2(below)));
 }

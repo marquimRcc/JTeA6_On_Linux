@@ -48,7 +48,7 @@ uint storedAt(uint at, bool words) {
 }
 
 const int SIDE = 10;
-const float FARTHEST = uintBitsToFloat(0xff7fffffu), STILL = uintBitsToFloat(0x3c23d70au);
+const float FARTHEST = -3.402823466e+38, STILL = 9.999999776e-03;
 struct Near { float depth; uint kind; };
 shared Near nears[SIDE * SIDE];
 

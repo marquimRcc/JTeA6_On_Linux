@@ -8,7 +8,7 @@
 #endif
 
 const uint samplerHeap = 16u;
-const float TINY = uintBitsToFloat(0x3a83126fu), SMALL = uintBitsToFloat(0x38d1b717u);
+const float TINY = 1.000000047e-03, SMALL = 9.999999747e-05;
 
 float mulAdd(bool fused, float a, float b, float c) {
     precise float r = fused ? fma(a, b, c) : a * b + c;

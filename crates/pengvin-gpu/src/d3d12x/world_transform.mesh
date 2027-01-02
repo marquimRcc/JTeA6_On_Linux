@@ -76,8 +76,8 @@ const uint MAPPING = 0x2cu;
 const uint MAPPING = 0x24u;
 #endif
 
-const float BYTE = uintBitsToFloat(0x3b808081u);
-const float SHORT_NORMAL = uintBitsToFloat(0x3dcccccdu);
+const float BYTE = 3.921568859e-03;
+const float SHORT_NORMAL = 1.000000015e-01;
 
 float byteOf(uint word, int k) {
     precise float v = BYTE * float(bitfieldExtract(word, 8 * k, 8));

@@ -38,11 +38,11 @@ const uint ROOTS = 1u;
 const uint ROOTS = 3u;
 #endif
 const uint TRIES = 4u;
-const float BYTE = uintBitsToFloat(0x3b808081u);
-const float LEAST = uintBitsToFloat(0x34000000u);
-const float SHORT = uintBitsToFloat(0x3a800000u);
-const float TINY = uintBitsToFloat(0x358637bdu);
-const float UNIT24 = uintBitsToFloat(0x33800000u);
+const float BYTE = 3.921568859e-03;
+const float LEAST = 1.192092896e-07;
+const float SHORT = 9.765625000e-04;
+const float TINY = 9.999999975e-07;
+const float UNIT24 = 5.960464478e-08;
 
 const vec2 SCATTER[64] = vec2[](
     vec2(-0.610766, 0.449018), vec2(-0.343364, -0.9410992), vec2(0.897336, -0.9235206), vec2(-0.072298, 0.386516),
@@ -178,7 +178,7 @@ uint nodeAt(Sims s, uint root, uint point) {
 }
 
 vec3 packedPlace(Sims s, uvec2 v) {
-    const vec3 SCALE = vec3(uintBitsToFloat(0x35000004u), uintBitsToFloat(0x35000004u), uintBitsToFloat(0x34800002u));
+    const vec3 SCALE = vec3(4.768373856e-07, 4.768373856e-07, 2.384186359e-07);
     vec3 q = vec3(v.x & 0x1fffffu, (v.y << 11 & 0x1ff800u) | v.x >> 21, v.y >> 10);
     return fma(q * SCALE, s.extent, s.low);
 }
@@ -759,7 +759,7 @@ void main() {
         }
         bit = kind == 1u ? 0u : shuffled(s) & 1u;
         low |= bit << 4;
-        const float TURN = uintBitsToFloat(0x3cc9d9b5u);
+        const float TURN = 2.463994361e-02;
         [[unroll]] for (uint i = 0u; i < ROOTS; ++i) lean.angle += weight[i] * bytes(read1(asset, (a20.y & ~3u) + root[i] * 4u));
         lean.angle = fma(lean.angle, vec4(TURN), vec4(uintBitsToFloat(0xc0490fdbu)));
         v = unit(fma(-up, vec3(dot(v, up)), v));

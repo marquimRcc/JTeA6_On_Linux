@@ -136,7 +136,7 @@ uint stencilFlags(uint s) {
 }
 
 uint pixelFlags(float depth, float g, uint stencil, uint material, float wet, float range) {
-    const float BIAS = uintBitsToFloat(0xbca3d70au), LEAST = uintBitsToFloat(0x3ca3d70au);
+    const float BIAS = -1.999999955e-02, LEAST = 1.999999955e-02;
     float above = 0.0, below = 0.0;
     bool changed = false;
     if (depth > 0.0) {

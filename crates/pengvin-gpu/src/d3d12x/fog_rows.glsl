@@ -81,7 +81,7 @@ vec4 fromTexel(uint kind, uvec4 bits) {
     if (kind != 3u) return uintBitsToFloat(bits);
     uint word = bits.x;
     vec3 c = vec3(bitfieldExtract(word, 10, 5), bitfieldExtract(word, 5, 5), bitfieldExtract(word, 0, 5));
-    const float part = uintBitsToFloat(0x3d042108u);
+    const float part = 3.225806355e-02;
     vec3 q = c * part;
     return vec4(fma(fma(-q, vec3(31.0), c), vec3(part), q), float(word >> 15 & 1u));
 }

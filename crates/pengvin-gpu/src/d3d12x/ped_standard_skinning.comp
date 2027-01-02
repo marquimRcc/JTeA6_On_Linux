@@ -317,7 +317,7 @@ uint encodeMorphFrame(vec3 n, vec3 t, uint original) {
 
 #ifdef PED_STANDARD_MORPH
 vec2 morphTerm(uvec4 morph, uint influence, float strength) {
-    const float center = uintBitsToFloat(0xbf008081u);
+    const float center = -5.019608140e-01;
     uint word = morph[influence >> 1u];
     if (influence == 1u) {
         vec2 bytes = vec2(bitfieldExtract(word, 16, 8), word >> 24u);
@@ -422,7 +422,7 @@ void morphSkin(Bytes bones, uvec2 palettes, uvec4 idxLo, uvec4 idxHi, vec4 wLo, 
 #endif
 
 #ifdef PED_STANDARD_DQ
-const float DQ_UNORM = uintBitsToFloat(0x3b808081u);
+const float DQ_UNORM = 3.921568859e-03;
 
 struct DualQuaternion {
     vec4 real;
@@ -491,7 +491,7 @@ float dqBulge(vec3 oldPosition, vec3 newPosition, vec3 oldNormal, vec3 newNormal
                        fma(oldNormal.y, newNormal.y, oldNormal.z * newNormal.z));
     precise float diameterSq = (1.0 - cosine) * 2.0;
     precise float halfAngleSq = (1.0 + cosine) * 0.5;
-    const float minimumDiameterSq = uintBitsToFloat(0x3a83126fu);
+    const float minimumDiameterSq = 1.000000047e-03;
     float denominator = diameterSq >= minimumDiameterSq ? diameterSq : minimumDiameterSq;
     float halfAngle = sqrt(halfAngleSq > 0.0 ? halfAngleSq : 0.0);
     return scale * (1.0 - halfAngle) * sqrt(distSq * (1.0 / denominator));
@@ -499,7 +499,7 @@ float dqBulge(vec3 oldPosition, vec3 newPosition, vec3 oldNormal, vec3 newNormal
 
 vec3 applyBulge(vec3 p, vec3 n, float bulge) {
     float lengthSq = fma(n.x, n.x, fma(n.z, n.z, n.y * n.y));
-    const float minimumLengthSq = uintBitsToFloat(0x34000000u);
+    const float minimumLengthSq = 1.192092896e-07;
     float inv = inversesqrt(lengthSq >= minimumLengthSq ? lengthSq : minimumLengthSq);
     return fma(n * bulge, vec3(inv), p);
 }
